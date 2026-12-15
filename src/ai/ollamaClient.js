@@ -993,56 +993,60 @@ async function queryOllamaPureTeamSplit(userPrompt, players, context = {}, aiCon
   const teamAName = context.teamAName || "Voyagers";
   const teamBName = context.teamBName || "Boots & Beers";
   const targetTeamSize = context.targetTeamSize || Math.floor(players.length / 2);
+  const gkMode = context.gkMode || "rotating";
+  const formationStrategy = context.formationStrategy || "dynamic";
 
-  const detailedRoster = players.map(p => {
+  const rosterSection = context.dossierText || players.map(p => {
     const a = p.attributes || {};
     const setting = (context.matchdaySettings && context.matchdaySettings[p.id]) || {};
     const form = setting.form || p.form || "neutral";
     const fit = setting.fitness !== undefined ? setting.fitness : (p.fitness || 100);
+    const gkRole = setting.gkRole || (setting.canRotateGk === false ? "outfield_only" : "willing");
     const chem = (p.chemistryPartners || []).join(", ") || "None";
-    return `• "${p.name}" [ID: "${p.id}", Pos: ${p.position}, OVR: ${p.ovr}, PAC: ${a.pac || 70}, SHO: ${a.sho || 70}, PAS: ${a.pas || 70}, DRI: ${a.dri || 70}, DEF: ${a.def || 70}, PHY: ${a.phy || 70}, GK: ${a.gk || 20}, Form: ${form}, Fit: ${fit}%, Chem: [${chem}]]`;
+    return `• "${p.name}" [Pos: ${p.position}/${p.secondaryPosition || p.position}, GK Role: ${gkRole}, OVR: ${p.ovr}, PAC: ${a.pac || 70}, SHO: ${a.sho || 70}, PAS: ${a.pas || 70}, DRI: ${a.dri || 70}, DEF: ${a.def || 70}, PHY: ${a.phy || 70}, GK: ${a.gk || 20}, Form: ${form}, Fit: ${fit}%, Chem: [${chem}]]`;
   }).join("\n");
 
   const sectorExplanation = formatSectorWeightsExplanation(context.sectorWeights);
+  const auditCorrectionBlock = context.auditFeedback
+    ? `\nMANDATORY SELF-CORRECTION AUDIT FEEDBACK:\n${context.auditFeedback}\nAdjust with targeted 1-2 player swaps to fix these exact issues.\n`
+    : "";
 
-  const systemPrompt = `You are an elite football tactical coach. Autonomously assign all ${players.length} players into two complete, balanced teams for ${teamAName} and ${teamBName} (${targetTeamSize} players each).
+  const systemPrompt = `You are a world-class football tactical director. Autonomously assign all ${players.length} players into two tightly balanced teams for ${teamAName} and ${teamBName} (${targetTeamSize} players each).
+GK Mode: ${gkMode} | Formation Strategy: ${formationStrategy}
+Primary objective: equalize ATTACK, MIDFIELD, and DEFENSE & GK sectors (target delta <= 2.5), respect GK_ONLY (1 per team if 2) and OUTFIELD_ONLY flags, balance positive chemistry (Golden Duos), and split negative chemistry (Cursed Pairings).
 
-Available Players:
-${detailedRoster}
-${context.leagueSummary ? `\nRecent League & Derby Context:\n${context.leagueSummary}\n` : ""}
+${rosterSection}
+${!context.dossierText && context.leagueSummary ? `\nRecent League & Derby Context:\n${context.leagueSummary}\n` : ""}
 ${sectorExplanation}
-
-Requirements:
-1. "teamA": exact list of ${targetTeamSize} player names for ${teamAName}.
-2. "teamB": exact list of ${targetTeamSize} player names for ${teamBName}.
-3. Every player must be assigned to exactly one team (no duplicates).
-4. Both teams must have proper positional balance (GK, DEF, MID, FWD).
-5. "formationA" & "formationB": tactical formations (e.g. "1-3-3-1", "1-3-2-2", "1-2-3-2").
-6. "tacticalRationale": 2-3 sentence analysis of the matchup and sector strengths.
-7. "coachBriefing": 2-sentence pre-match locker-room speech.
-
+${auditCorrectionBlock}
 CRITICAL: Return ONLY valid JSON:
 {
-  "teamA": ["PlayerName1", "PlayerName2", ...],
-  "teamB": ["PlayerName3", "PlayerName4", ...],
+  "teamA": ["PlayerName1", ...],
+  "teamB": ["PlayerName2", ...],
   "formationA": "1-3-3-1",
-  "formationB": "1-3-2-2",
-  "tacticalRationale": "Tactical analysis of both lineups...",
-  "coachBriefing": "Passionate pre-match locker-room speech."
+  "formationB": "1-3-3-1",
+  "insightsApplied": {
+    "positiveChemistry": "...",
+    "negativeChemistryAvoided": "...",
+    "gkAndFitnessPlan": "...",
+    "balanceSummary": "..."
+  },
+  "tacticalRationale": "2-3 sentence analysis of the matchup and sector strengths.",
+  "coachBriefing": "2-sentence pre-match locker-room speech."
 }`;
 
   const payload = {
     model: model,
     messages: [
       { role: "system", content: systemPrompt },
-      { role: "user", content: userPrompt || `Construct tactically balanced derby starting lineups for ${teamAName} and ${teamBName}.` }
+      { role: "user", content: userPrompt || `Construct tightly balanced derby starting lineups for ${teamAName} and ${teamBName} across Attack, Midfield, and Defense.` }
     ],
     stream: false,
     format: "json",
     options: {
-      temperature: 0.2,
-      num_predict: 500,
-      num_ctx: 2048
+      temperature: context.auditFeedback ? 0.1 : 0.2,
+      num_predict: 800,
+      num_ctx: 4096
     }
   };
 
@@ -1067,6 +1071,7 @@ CRITICAL: Return ONLY valid JSON:
       teamBNames: Array.isArray(parsed.teamB) ? parsed.teamB : [],
       formationA: parsed.formationA || null,
       formationB: parsed.formationB || null,
+      insightsApplied: parsed.insightsApplied || null,
       tacticalRationale: parsed.tacticalRationale || "",
       coachBriefing: parsed.coachBriefing || parsed.tacticalRationale || ""
     };

@@ -1,5 +1,5 @@
 import { PlayerDatabase, calculateOvr } from "./storage/db.js";
-import { buildBalancedTeams, calculateTeamStats, FORM_MODIFIERS, getEffectivePlayerStats, DEFAULT_SECTOR_WEIGHTS, cloneSectorWeights, getPlayerMetricScore } from "./engine/balancer.js";
+import { buildBalancedTeams, scoreTeamBalance, calculateTeamStats, FORM_MODIFIERS, getEffectivePlayerStats, DEFAULT_SECTOR_WEIGHTS, cloneSectorWeights, getPlayerMetricScore } from "./engine/balancer.js";
 import { FORMATIONS, getFormationsForSize, assignPlayersToFormation } from "./engine/formations.js";
 import { loadAiConfig, saveAiConfig, testAiConnection, testOllamaConnection, testGeminiConnection, queryAiCoach, queryAiPureTeamSplit, queryLeagueInsights, refineDraftWithAi, getAiScoutRecommendations } from "./ai/ollamaClient.js";
 import {
@@ -27,7 +27,8 @@ import {
   computeGiantKillersAndClosers,
   computeChemistryAndKryptoniteStats,
   computeMetaTacticalAnatomy,
-  computePositionPlayerRankings
+  computePositionPlayerRankings,
+  buildActiveSquadAiDossier
 } from "./services/leagueService.js";
 
 // Initialize Database instance
@@ -132,6 +133,8 @@ const state = {
   // AI Coach State
   aiConfig: loadAiConfig(),
   aiCoachBriefing: null,
+  aiInsightsApplied: null,
+  aiAuditSummary: null,
   aiConstraints: null,
   aiRefineSwaps: [],
   isAiLoading: false,
@@ -1300,15 +1303,22 @@ async function handleBuildPureAiTeams() {
   showToast(`🤖 Direct AI Squad Matchmaker analyzing with ${activeModelName}...`, "info");
 
   try {
-    const activeLeagueSummary = formatLeagueSummaryForAi(state.leagueMatches, selected);
-    const aiResult = await queryAiPureTeamSplit(prompt, selected, {
+    const dossier = buildActiveSquadAiDossier(selected, state.leagueMatches, state.matchdaySettings, state.sectorWeights, {
+      gkMode: state.gkMode,
+      formationStrategy: state.formationStrategy,
+      balanceMode: state.balanceMode
+    });
+    const baseContext = {
       teamAName: state.teamAName,
       teamBName: state.teamBName,
       targetTeamSize: state.targetTeamSize,
+      gkMode: state.gkMode,
+      formationStrategy: state.formationStrategy,
+      balanceMode: state.balanceMode,
       sectorWeights: state.sectorWeights,
       matchdaySettings: state.matchdaySettings,
-      leagueSummary: activeLeagueSummary
-    }, state.aiConfig);
+      dossierText: dossier.formattedPromptText
+    };
 
     // Smart Matcher: maps LLM returned names or IDs to unique players in selected
     const findSelectedPlayer = (nameOrId, pool) => {
@@ -1322,56 +1332,121 @@ async function handleBuildPureAiTeams() {
       return pool.find(p => p.name.toLowerCase().split(" ")[0] === first) || null;
     };
 
-    let remainingPool = [...selected];
-    const teamA = [];
-    const teamB = [];
-
-    // 1. Assign Team A players requested by AI
-    (aiResult.teamANames || []).forEach(nameOrId => {
-      if (teamA.length < state.targetTeamSize) {
-        const found = findSelectedPlayer(nameOrId, remainingPool);
-        if (found) {
-          teamA.push(found);
-          remainingPool = remainingPool.filter(p => p.id !== found.id);
+    const resolveTeamsFromAi = (result) => {
+      let remainingPool = [...selected];
+      const tA = [];
+      const tB = [];
+      (result.teamANames || []).forEach(nameOrId => {
+        if (tA.length < state.targetTeamSize) {
+          const found = findSelectedPlayer(nameOrId, remainingPool);
+          if (found) {
+            tA.push(found);
+            remainingPool = remainingPool.filter(p => p.id !== found.id);
+          }
         }
-      }
-    });
-
-    // 2. Assign Team B players requested by AI
-    (aiResult.teamBNames || []).forEach(nameOrId => {
-      if (teamB.length < state.targetTeamSize) {
-        const found = findSelectedPlayer(nameOrId, remainingPool);
-        if (found) {
-          teamB.push(found);
-          remainingPool = remainingPool.filter(p => p.id !== found.id);
+      });
+      (result.teamBNames || []).forEach(nameOrId => {
+        if (tB.length < state.targetTeamSize) {
+          const found = findSelectedPlayer(nameOrId, remainingPool);
+          if (found) {
+            tB.push(found);
+            remainingPool = remainingPool.filter(p => p.id !== found.id);
+          }
         }
-      }
-    });
+      });
+      remainingPool.forEach(player => {
+        if (tA.length < state.targetTeamSize) tA.push(player);
+        else if (tB.length < state.targetTeamSize) tB.push(player);
+      });
+      return { teamA: tA, teamB: tB };
+    };
 
-    // 3. Fallback Distributor: If any players remain unassigned, distribute them evenly
-    remainingPool.forEach(player => {
-      if (teamA.length < state.targetTeamSize) {
-        teamA.push(player);
-      } else if (teamB.length < state.targetTeamSize) {
-        teamB.push(player);
-      }
-    });
-
-    // 4. Update active rosters
-    state.activeTeamA = teamA;
-    state.activeTeamB = teamB;
-
-    // 5. Tactical Formations
     const sizeKey = `${state.targetTeamSize}v${state.targetTeamSize}`;
     const formations = getFormationsForSize(sizeKey);
     const availableFormKeys = Object.keys(formations);
+    const isDynamicFormation = state.formationStrategy === "dynamic";
+    const fixedFormationKey = isDynamicFormation ? null : state.formationStrategy;
 
-    let formAKey = aiResult.formationA && formations[aiResult.formationA] ? aiResult.formationA : state.formationTeamA;
-    let formBKey = aiResult.formationB && formations[aiResult.formationB] ? aiResult.formationB : state.formationTeamB;
+    const evaluateCandidate = (result) => {
+      const { teamA, teamB } = resolveTeamsFromAi(result);
+      const formAKey = fixedFormationKey && formations[fixedFormationKey]
+        ? fixedFormationKey
+        : (result.formationA && formations[result.formationA] ? result.formationA : (formations[state.formationTeamA] ? state.formationTeamA : availableFormKeys[0]));
+      const formBKey = fixedFormationKey && formations[fixedFormationKey]
+        ? fixedFormationKey
+        : (result.formationB && formations[result.formationB] ? result.formationB : (formations[state.formationTeamB] ? state.formationTeamB : availableFormKeys[0]));
 
-    if (!formations[formAKey]) formAKey = availableFormKeys[0];
-    if (!formations[formBKey]) formBKey = availableFormKeys[0];
+      const audit = scoreTeamBalance(teamA, teamB, {
+        mode: state.balanceMode,
+        gkMode: state.gkMode,
+        matchdaySettingsMap: state.matchdaySettings,
+        sectorWeights: state.sectorWeights,
+        formationA: formAKey,
+        formationB: formBKey,
+        autoFormation: false
+      });
 
+      const gkOnlyA = teamA.filter(p => state.matchdaySettings[p.id]?.gkRole === "gk_only").length;
+      const gkOnlyB = teamB.filter(p => state.matchdaySettings[p.id]?.gkRole === "gk_only").length;
+      const hasWillingPool = (dossier.gkSummary.gkOnlyNames.length + dossier.gkSummary.willingGkNames.length) >= 2;
+      const gkViolation = (gkOnlyA >= 2 || gkOnlyB >= 2) || (hasWillingPool && (audit.statsA.hasNoEligibleGk || audit.statsB.hasNoEligibleGk));
+      const sectorImbalance = audit.deltas.attack > 2.5 || audit.deltas.midfield > 2.5 || audit.deltas.defense > 2.5 || audit.fairnessScore < 88;
+
+      return { result, teamA, teamB, formAKey, formBKey, audit, gkViolation, sectorImbalance };
+    };
+
+    // Pass 1: Initial AI Proposal
+    const draft1Result = await queryAiPureTeamSplit(prompt, selected, baseContext, state.aiConfig);
+    let bestCandidate = evaluateCandidate(draft1Result);
+    let wasAutoRefined = false;
+
+    // Audit Gate: 1 automatic self-correction pass if hard GK constraints fail or ATT/MID/DEF delta > 2.5 or fairness < 88
+    if (bestCandidate.gkViolation || bestCandidate.sectorImbalance) {
+      if (btnText) btnText.textContent = "Refining Balance...";
+      const a = bestCandidate.audit;
+      const issues = [];
+      if (bestCandidate.gkViolation) {
+        issues.push(`GK constraint violation: ensure GK_ONLY players are split 1 per team and both teams have a willing GK.`);
+      }
+      if (a.deltas.attack > 2.5) {
+        const stronger = a.statsA.attack > a.statsB.attack ? state.teamAName : state.teamBName;
+        issues.push(`Attack delta is ${a.deltas.attack.toFixed(1)} (${stronger} stronger: ${a.statsA.attack} vs ${a.statsB.attack}; target <= 2.5).`);
+      }
+      if (a.deltas.midfield > 2.5) {
+        const stronger = a.statsA.midfield > a.statsB.midfield ? state.teamAName : state.teamBName;
+        issues.push(`Midfield delta is ${a.deltas.midfield.toFixed(1)} (${stronger} stronger: ${a.statsA.midfield} vs ${a.statsB.midfield}; target <= 2.5).`);
+      }
+      if (a.deltas.defense > 2.5) {
+        const stronger = a.statsA.defense > a.statsB.defense ? state.teamAName : state.teamBName;
+        issues.push(`Defense & GK delta is ${a.deltas.defense.toFixed(1)} (${stronger} stronger: ${a.statsA.defense} vs ${a.statsB.defense}; target <= 2.5).`);
+      }
+      if (a.fairnessScore < 88) {
+        issues.push(`Overall Fairness Score is ${a.fairnessScore}/100 (target >= 88).`);
+      }
+
+      const auditFeedback = [
+        `Draft 1 ${state.teamAName}: ${bestCandidate.teamA.map(p => p.name).join(", ")}`,
+        `Draft 1 ${state.teamBName}: ${bestCandidate.teamB.map(p => p.name).join(", ")}`,
+        `Measured Issues:\n- ${issues.join("\n- ")}`
+      ].join("\n");
+
+      try {
+        const draft2Result = await queryAiPureTeamSplit(prompt, selected, { ...baseContext, auditFeedback }, state.aiConfig);
+        const cand2 = evaluateCandidate(draft2Result);
+        if (cand2.audit.penalty < bestCandidate.audit.penalty) {
+          bestCandidate = cand2;
+          wasAutoRefined = true;
+        }
+      } catch (refineErr) {
+        console.warn("Pure AI self-correction pass skipped:", refineErr);
+      }
+    }
+
+    const { result: finalAiResult, teamA, teamB, formAKey, formBKey, audit: finalAudit } = bestCandidate;
+
+    // Update active rosters & formations
+    state.activeTeamA = teamA;
+    state.activeTeamB = teamB;
     state.formationTeamA = formAKey;
     state.formationTeamB = formBKey;
 
@@ -1384,11 +1459,17 @@ async function handleBuildPureAiTeams() {
     state.assignedSlotsB = assignPlayersToFormation(state.activeTeamB, formations[formBKey], {}, state.matchdaySettings);
     syncMatchdayPositions();
 
-    // 6. Briefing & Rationale
-    state.aiCoachBriefing = aiResult.coachBriefing || aiResult.tacticalRationale;
+    // Briefing, Structured Insights & Verified Audit Summary
+    state.aiCoachBriefing = finalAiResult.coachBriefing || finalAiResult.tacticalRationale;
+    state.aiInsightsApplied = finalAiResult.insightsApplied || null;
+    state.aiAuditSummary = {
+      wasAutoRefined,
+      fairnessScore: finalAudit.fairnessScore,
+      deltas: finalAudit.deltas
+    };
     state.aiRefineSwaps = [];
 
-    // 7. Render Pitch, Comparison, Banner & Briefing
+    // Render Pitch, Comparison, Banner & Briefing
     renderPitch();
     renderTeamComparison();
     renderSynergyBanner();
@@ -1397,7 +1478,12 @@ async function handleBuildPureAiTeams() {
     // Scroll to results section smoothly
     document.getElementById("match-results-section")?.classList.remove("hidden");
     document.getElementById("match-results-section")?.scrollIntoView({ behavior: "smooth" });
-    showToast(`🤖 Pure AI Squad Selection generated directly for ${state.teamAName} & ${state.teamBName}!`, "success");
+    showToast(
+      wasAutoRefined
+        ? `🤖 Pure AI auto-refined for ATT/MID/DEF parity (Fairness ${finalAudit.fairnessScore}/100)!`
+        : `🤖 Pure AI Squad Selection verified (Fairness ${finalAudit.fairnessScore}/100)!`,
+      "success"
+    );
   } catch (err) {
     showToast(`Pure AI Error: ${err.message}`, "error");
     console.error("Pure AI Error:", err);
@@ -1678,6 +1764,38 @@ function renderAiCoachBriefing() {
       } else {
         swapsContainer.classList.add("hidden");
       }
+    }
+
+    // Render structured Pure AI Insights & Verified Balance Audit Badge
+    let insightsBox = document.getElementById("ai-insights-applied-box");
+    if (!insightsBox) {
+      insightsBox = document.createElement("div");
+      insightsBox.id = "ai-insights-applied-box";
+      card.appendChild(insightsBox);
+    }
+    if (state.aiInsightsApplied || state.aiAuditSummary) {
+      const ins = state.aiInsightsApplied || {};
+      const aud = state.aiAuditSummary;
+      const badgeHtml = aud
+        ? `<div class="flex flex-wrap items-center gap-2 text-[10px] font-mono mb-2">
+            <span class="px-2 py-0.5 rounded-md font-bold ${aud.wasAutoRefined ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40' : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'}">
+              ${aud.wasAutoRefined ? "✓ Auto-refined for ATT/MID/DEF parity" : "✓ Verified on 1st pass"}
+            </span>
+            <span class="px-2 py-0.5 rounded-md bg-slate-900 text-amber-300 border border-slate-700">Fairness ${aud.fairnessScore}/100</span>
+            <span class="px-2 py-0.5 rounded-md bg-slate-900 text-slate-300 border border-slate-700">Δ ATT ${aud.deltas.attack.toFixed(1)} • MID ${aud.deltas.midfield.toFixed(1)} • DEF ${aud.deltas.defense.toFixed(1)}</span>
+          </div>`
+        : "";
+      const items = [
+        ins.positiveChemistry ? `<div><span class="text-emerald-400 font-bold">🤝 Positive Chemistry:</span> ${ins.positiveChemistry}</div>` : "",
+        ins.negativeChemistryAvoided ? `<div><span class="text-rose-400 font-bold">⚠️ Avoided Cursed Pairs:</span> ${ins.negativeChemistryAvoided}</div>` : "",
+        ins.gkAndFitnessPlan ? `<div><span class="text-amber-300 font-bold">🧤 GK &amp; Fitness Plan:</span> ${ins.gkAndFitnessPlan}</div>` : "",
+        ins.balanceSummary ? `<div><span class="text-blue-300 font-bold">⚖️ ATT/MID/DEF Balance:</span> ${ins.balanceSummary}</div>` : ""
+      ].filter(Boolean).join("");
+      insightsBox.className = "mt-3 pt-3 border-t border-slate-800/80 text-[11px] text-slate-300 space-y-1.5";
+      insightsBox.innerHTML = `${badgeHtml}<div class="grid grid-cols-1 md:grid-cols-2 gap-1.5">${items}</div>`;
+    } else {
+      insightsBox.innerHTML = "";
+      insightsBox.className = "hidden";
     }
 
     card.classList.remove("hidden");

@@ -810,38 +810,58 @@ export async function queryGeminiPureTeamSplit(userPrompt, players, context = {}
   const teamAName = context.teamAName || "Voyagers";
   const teamBName = context.teamBName || "Boots & Beers";
   const targetTeamSize = context.targetTeamSize || Math.floor(players.length / 2);
+  const gkMode = context.gkMode || "rotating";
+  const formationStrategy = context.formationStrategy || "dynamic";
+  const balanceMode = context.balanceMode || "balanced";
 
-  const detailedRoster = players.map(p => {
+  const rosterSection = context.dossierText || players.map(p => {
     const a = p.attributes || {};
     const setting = (context.matchdaySettings && context.matchdaySettings[p.id]) || {};
     const form = setting.form || p.form || "neutral";
     const fit = setting.fitness !== undefined ? setting.fitness : (p.fitness || 100);
+    const gkRole = setting.gkRole || (setting.canRotateGk === false ? "outfield_only" : "willing");
     const chem = (p.chemistryPartners || []).join(", ") || "None";
-    return `  - "${p.name}" (ID: "${p.id}", Natural Pos: ${p.position}, OVR: ${p.ovr}, PAC: ${a.pac || 70}, SHO: ${a.sho || 70}, PAS: ${a.pas || 70}, DRI: ${a.dri || 70}, DEF: ${a.def || 70}, PHY: ${a.phy || 70}, GK: ${a.gk || 20}, Form: ${form}, Fit: ${fit}%, Chemistry Partners: [${chem}])`;
+    return `  - "${p.name}" (Pos: ${p.position}/${p.secondaryPosition || p.position}, GK Role: ${gkRole}, OVR: ${p.ovr}, PAC: ${a.pac || 70}, SHO: ${a.sho || 70}, PAS: ${a.pas || 70}, DRI: ${a.dri || 70}, DEF: ${a.def || 70}, PHY: ${a.phy || 70}, GK: ${a.gk || 20}, Form: ${form}, Fit: ${fit}%, Chem: [${chem}])`;
   }).join("\n");
 
   const sectorExplanation = formatSectorWeightsExplanation(context.sectorWeights);
+  const formationRule = formationStrategy === "dynamic"
+    ? `Formation Strategy: FREE-FORM (choose the best-fitting formations for ${targetTeamSize}v${targetTeamSize}, e.g. "1-3-3-1", "1-3-2-2", "1-2-4-1").`
+    : `Formation Strategy: LOCKED to "${formationStrategy}" for BOTH teams (unless the user prompt explicitly requests a different formation).`;
 
-  const systemInstruction = `You are an elite football tactical coach and AI squad matchmaker.
-Your task is to autonomously assign EXACTLY ${players.length} selected players into two balanced, tactically complete teams:
+  const auditCorrectionBlock = context.auditFeedback
+    ? `\n=== MANDATORY SELF-CORRECTION AUDIT FEEDBACK ===\nYour previous draft had balance/constraint issues:\n${context.auditFeedback}\nAdjust the teams with minimal targeted 1-2 player swaps to fix these exact issues while preserving all hard constraints and user instructions.\n`
+    : "";
+
+  const systemInstruction = `You are a world-class football tactical director and data-driven squad matchmaker.
+Your mission is to split EXACTLY ${players.length} selected players into two fiercely competitive, well-balanced teams:
 - Team A ("${teamAName}"): exactly ${targetTeamSize} players
 - Team B ("${teamBName}"): exactly ${targetTeamSize} players
 
-Every single player from the list below MUST be assigned to exactly ONE team (no omissions, no duplicates).
+MATCHDAY CONFIGURATION:
+- GK Mode: ${gkMode === "rotating" ? "ROTATING GK (every team without a GK_ONLY player rotates among WILLING_GK players)" : "FIXED GK"}
+- ${formationRule}
+- Balance Priority: ${balanceMode} (Primary objective: tightly balanced ATTACK, MIDFIELD, and DEFENSE & GK sectors — target delta <= 2.5 in every sector)
 
-Available Selected Players:
-${detailedRoster}
-${context.leagueSummary ? `\nRecent League & Derby Context:\n${context.leagueSummary}\n` : ""}
+${rosterSection}
+${!context.dossierText && context.leagueSummary ? `\nRecent League & Derby Context:\n${context.leagueSummary}\n` : ""}
 ${sectorExplanation}
+${auditCorrectionBlock}
+STRICT PRIORITY HIERARCHY:
+1. HARD CONSTRAINTS:
+   - Assign EVERY player to exactly ONE team (no duplicates, no omissions).
+   - If 2 players are marked GK_ONLY, put 1 on ${teamAName} and 1 on ${teamBName}.
+   - Respect OUTFIELD_ONLY players: ensure each team has at least 1 WILLING_GK or GK_ONLY player.
+   - Follow explicit user tactical/coach instructions strictly.
+2. CORE OBJECTIVE — MULTISECTOR BALANCE (ATT, MID, DEF):
+   - Use each player's pre-computed Effective Sector Scores (ATT, MID, DEF), Effective OVR, Fitness, Form, and historical PerfRank/GD/M (e.g., high-performing underrated players) to equalize ATTACK, MIDFIELD, and DEFENSE & GK across both teams.
+   - Match positional depth (DEF, MID, FWD, secondary positions) so neither team suffers out-of-position holes in the target formation.
+3. SYNERGY & TACTICAL INTELLIGENCE:
+   - Balance Positive Chemistry (Golden Duos) across both sides rather than stacking multiple elite duos on one team.
+   - Split Negative Chemistry (Cursed Pairings) onto opposing teams whenever possible.
+   - Factor in player notes, preferredFoot, and past match balance outcomes.`;
 
-Tactical Rules:
-1. Ensure both teams have suitable positional coverage (Goalkeeping, Defense, Midfield, Attack).
-2. Take into account chemistry duos, player attributes, matchday form, and sector balance.
-3. Follow the user's tactical instructions strictly while creating competitive derby lineups.
-4. Output recommended formations for both teams (e.g. "1-3-3-1", "1-3-2-2", "1-2-3-2", "1-2-4-1").
-5. Provide a tactical rationale and pre-match briefing.`;
-
-  const promptText = `User Instruction: "${userPrompt || `Build two tactically balanced, fiercely competitive derby teams for ${teamAName} and ${teamBName}`}"`;
+  const promptText = `User Coach Instructions: "${userPrompt || `Build two tightly balanced derby teams for ${teamAName} and ${teamBName} across Attack, Midfield, and Defense`}"`;
 
   const payload = {
     contents: [
@@ -852,7 +872,7 @@ Tactical Rules:
       }
     ],
     generationConfig: {
-      temperature: 0.2,
+      temperature: context.auditFeedback ? 0.1 : 0.2,
       responseMimeType: "application/json",
       responseSchema: {
         type: "OBJECT",
@@ -875,6 +895,16 @@ Tactical Rules:
             type: "STRING",
             description: `Recommended formation for ${teamBName} (e.g. 1-3-3-1, 1-3-2-2)`
           },
+          insightsApplied: {
+            type: "OBJECT",
+            properties: {
+              positiveChemistry: { type: "STRING", description: "How positive chemistry / Golden Duos were balanced." },
+              negativeChemistryAvoided: { type: "STRING", description: "Which cursed pairings or lopsided clashes were avoided." },
+              gkAndFitnessPlan: { type: "STRING", description: "How GK_ONLY / OUTFIELD_ONLY roles and fitness/form were handled." },
+              balanceSummary: { type: "STRING", description: "How Attack, Midfield, and Defense sectors were equalized." }
+            },
+            required: ["positiveChemistry", "negativeChemistryAvoided", "gkAndFitnessPlan", "balanceSummary"]
+          },
           tacticalRationale: {
             type: "STRING",
             description: "2-3 sentence analysis explaining how the tactical matchup and sector dynamics were constructed."
@@ -884,7 +914,7 @@ Tactical Rules:
             description: "Passionate 2-sentence pre-match tactical locker-room briefing."
           }
         },
-        required: ["teamA", "teamB", "tacticalRationale", "coachBriefing"]
+        required: ["teamA", "teamB", "insightsApplied", "tacticalRationale", "coachBriefing"]
       }
     }
   };
@@ -898,6 +928,7 @@ Tactical Rules:
     teamBNames: Array.isArray(parsed.teamB) ? parsed.teamB : [],
     formationA: parsed.formationA || null,
     formationB: parsed.formationB || null,
+    insightsApplied: parsed.insightsApplied || null,
     tacticalRationale: parsed.tacticalRationale || "",
     coachBriefing: parsed.coachBriefing || parsed.tacticalRationale || ""
   };

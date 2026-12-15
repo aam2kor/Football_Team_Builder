@@ -1,4 +1,4 @@
-import { calculateTeamStats, getEffectivePlayerStats, DEFAULT_SECTOR_WEIGHTS, cloneSectorWeights } from "../engine/balancer.js";
+import { calculateTeamStats, getEffectivePlayerStats, getPlayerMetricScore, DEFAULT_SECTOR_WEIGHTS, cloneSectorWeights } from "../engine/balancer.js";
 
 /**
  * League Service for Third Half United League
@@ -2695,6 +2695,133 @@ export function computePositionPlayerRankings(players = [], matches = [], option
     leagueAvgGF,
     leagueAvgGA,
     analyzedMatchCount: activeMatches.length
+  };
+}
+
+/**
+ * Builds a grounded, active-squad-only dossier for Pure AI Squad Selection.
+ * Includes full player DB details, fitness/form/GK roles, pre-computed effective ATT/MID/DEF scores,
+ * performance rankings, and active-squad-filtered synergies (Golden Duos, Cursed Pairings, 1v1 Rivalries)
+ * plus recent match outcomes and team balance feedback.
+ */
+export function buildActiveSquadAiDossier(selectedPlayers = [], matches = [], matchdaySettings = {}, sectorWeights = null, options = {}) {
+  const sw = sectorWeights || DEFAULT_SECTOR_WEIGHTS;
+  const activeNamesLower = new Set(selectedPlayers.map(p => (p.name || "").trim().toLowerCase()));
+
+  const rankResult = computePositionPlayerRankings(selectedPlayers, matches);
+  const rankByName = {};
+  (rankResult.rankings || []).forEach(r => {
+    rankByName[(r.name || "").trim().toLowerCase()] = r;
+  });
+
+  const playerProfiles = selectedPlayers.map(p => {
+    const setting = (matchdaySettings && matchdaySettings[p.id]) || {};
+    const fitness = setting.fitness !== undefined ? setting.fitness : (p.fitness ?? 100);
+    const form = setting.form || p.form || "neutral";
+    const gkRole = setting.gkRole || (setting.canRotateGk === false ? "outfield_only" : "willing");
+    const eff = getEffectivePlayerStats(p, { fitness, form });
+    const a = eff.effectiveAttributes || p.attributes || {};
+    const effAtt = getPlayerMetricScore(p, { fitness, form }, "attack", sw, false);
+    const effMid = getPlayerMetricScore(p, { fitness, form }, "midfield", sw, false);
+    const effDef = getPlayerMetricScore(p, { fitness, form }, "defense", sw, false);
+    const hist = rankByName[(p.name || "").trim().toLowerCase()] || null;
+
+    return {
+      id: p.id,
+      name: p.name,
+      position: p.position || "MID",
+      secondaryPosition: p.secondaryPosition || p.position || "MID",
+      preferredFoot: p.preferredFoot || "Right",
+      notes: (p.notes || "").trim(),
+      chemistryPartners: (p.chemistryPartners || []).filter(n => activeNamesLower.has(String(n).trim().toLowerCase())),
+      fitness,
+      form,
+      gkRole,
+      ovr: p.ovr || 70,
+      effectiveOvr: eff.effectiveOvr,
+      effectiveAttributes: a,
+      sectorScores: { attack: effAtt, midfield: effMid, defense: effDef },
+      history: hist && hist.matches > 0 ? {
+        matches: hist.matches,
+        wins: hist.wins,
+        draws: hist.draws,
+        losses: hist.losses,
+        winRate: hist.winRate,
+        goals: hist.goals,
+        gdPerMatch: hist.gdPerMatch,
+        rankScore: hist.rankScore,
+        adverseWins: hist.adverseWins,
+        adverseMatches: hist.adverseMatches
+      } : null
+    };
+  });
+
+  // Filter historical synergies strictly to pairs where BOTH players are in today's active squad
+  const chemKrypto = computeChemistryAndKryptoniteStats(matches, 2);
+  const activeGoldenDuos = (chemKrypto.goldenDuos || [])
+    .filter(d => activeNamesLower.has(d.p1.toLowerCase()) && activeNamesLower.has(d.p2.toLowerCase()))
+    .slice(0, 8);
+  const activeCursedDuos = (chemKrypto.cursedDuos || [])
+    .filter(d => activeNamesLower.has(d.p1.toLowerCase()) && activeNamesLower.has(d.p2.toLowerCase()))
+    .slice(0, 6);
+  const activeRivalries = (chemKrypto.kryptoniteRivalries || [])
+    .filter(k => activeNamesLower.has(k.dominant.toLowerCase()) && activeNamesLower.has(k.victim.toLowerCase()))
+    .slice(0, 6);
+
+  const h2h = computeHeadToHeadSummary(matches);
+  const recentMatches = (h2h.matchHistory || []).slice(0, 8);
+  const giantKillers = computeGiantKillersAndClosers(matches);
+  const upsetSummary = giantKillers.leagueUpsetSummary || {};
+
+  // Format crisp prompt text
+  const playerLines = playerProfiles.map(p => {
+    const a = p.effectiveAttributes;
+    const secStr = p.secondaryPosition && p.secondaryPosition !== p.position ? `/${p.secondaryPosition}` : "";
+    const gkTag = p.gkRole === "gk_only" ? "GK_ONLY (Full-Match GK)" : p.gkRole === "outfield_only" ? "OUTFIELD_ONLY (No GK)" : "WILLING_GK";
+    const chemStr = p.chemistryPartners.length > 0 ? p.chemistryPartners.join(", ") : "None";
+    const histStr = p.history
+      ? `History: ${p.history.matches}M (${p.history.wins}W-${p.history.draws}D-${p.history.losses}L, ${p.history.winRate}%), ${p.history.goals}G, GD/M: ${p.history.gdPerMatch >= 0 ? "+" : ""}${p.history.gdPerMatch}, PerfRank: ${p.history.rankScore}`
+      : "History: 0M";
+    const notesStr = p.notes ? ` | Notes: "${p.notes}"` : "";
+    return `  - "${p.name}" [Pos: ${p.position}${secStr}, Foot: ${p.preferredFoot}, GK Role: ${gkTag}, Fit: ${p.fitness}%, Form: ${p.form}, OVR: ${p.ovr} (Eff: ${p.effectiveOvr})]
+    Eff Attrs: PAC:${a.pac || 70} SHO:${a.sho || 70} PAS:${a.pas || 70} DRI:${a.dri || 70} DEF:${a.def || 70} PHY:${a.phy || 70} GK:${a.gk || 20} | Eff Sector Scores: ATT:${p.sectorScores.attack} MID:${p.sectorScores.midfield} DEF:${p.sectorScores.defense}
+    DB Chem: [${chemStr}] | ${histStr}${notesStr}`;
+  }).join("\n");
+
+  let insightsSection = "\n=== ACTIVE-SQUAD HISTORICAL INSIGHTS (FILTERED TO TODAY'S PLAYERS) ===\n";
+  insightsSection += activeGoldenDuos.length > 0
+    ? `• Positive Chemistry (Golden Duos — balance across both sides, avoid stacking all on one team): ${activeGoldenDuos.map(d => `${d.p1} & ${d.p2} (${d.wins}W-${d.draws}D-${d.losses}L, ${d.winRate}%, GD ${d.goalDiff >= 0 ? "+" : ""}${d.goalDiff})`).join("; ")}\n`
+    : "• Positive Chemistry (Golden Duos): None with >=2 matches together.\n";
+  insightsSection += activeCursedDuos.length > 0
+    ? `• Negative Chemistry (Cursed Pairings — prefer splitting apart): ${activeCursedDuos.map(d => `${d.p1} & ${d.p2} (${d.wins}W-${d.draws}D-${d.losses}L, ${d.winRate}%, GD ${d.goalDiff})`).join("; ")}\n`
+    : "• Negative Chemistry (Cursed Pairings): None flagged.\n";
+  if (activeRivalries.length > 0) {
+    insightsSection += `• Lopsided 1v1 Clashes: ${activeRivalries.map(k => `${k.dominant} vs ${k.victim} (${k.domWins}W-${k.draws}D-${k.vicWins}L)`).join("; ")}\n`;
+  }
+  if (upsetSummary.tiltedMatches > 0) {
+    insightsSection += `• Past Team Balance Feedback Record: Favorites ${upsetSummary.favoriteWins}W-${upsetSummary.tiltedDraws}D-${upsetSummary.underdogUpsets}L (${upsetSummary.favoriteWinRate}% favorite win rate across ${upsetSummary.tiltedMatches} tilted matches)\n`;
+  }
+
+  const recentLogSection = recentMatches.length > 0
+    ? `\n=== RECENT MATCH OUTCOMES & TEAM BALANCE FEEDBACK (Last ${recentMatches.length}) ===\n` + recentMatches.map(m => {
+        const balStr = m.balanceSummary?.hasBalance
+          ? ` | Balance Feedback: ATT ${m.balanceSummary.attack.diffStr}, MID ${m.balanceSummary.midfield.diffStr}, DEF ${m.balanceSummary.defense.diffStr}`
+          : "";
+        return `• ${m.date}: Voyagers ${m.voyagersScore}-${m.bootsScore} Boots${balStr}\n  Voy: ${(m.voyagersMembers || []).join(", ")} | Boots: ${(m.bootsMembers || []).join(", ")}`;
+      }).join("\n")
+    : "";
+
+  const gkOnlyNames = playerProfiles.filter(p => p.gkRole === "gk_only").map(p => p.name);
+  const outfieldOnlyNames = playerProfiles.filter(p => p.gkRole === "outfield_only").map(p => p.name);
+  const willingGkNames = playerProfiles.filter(p => p.gkRole === "willing").map(p => p.name);
+
+  return {
+    playerProfiles,
+    activeGoldenDuos,
+    activeCursedDuos,
+    activeRivalries,
+    gkSummary: { gkOnlyNames, outfieldOnlyNames, willingGkNames },
+    formattedPromptText: `=== ACTIVE SELECTED PLAYERS (${playerProfiles.length}) ===\n${playerLines}\n${insightsSection}${recentLogSection}`
   };
 }
 
