@@ -283,10 +283,11 @@ class FastProxyHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
     def _proxy_gemini_request(self, method="POST"):
         try:
             subpath = self.path[len("/api/gemini"):]
-            if not subpath.startswith("/"): subpath = "/" + subpath
+            if subpath and not subpath.startswith("/") and not subpath.startswith("?"):
+                subpath = "/" + subpath
             
             # Extract query param or environment variable for API key
-            env_key = os.environ.get("GEMINI_API_KEY", "")
+            env_key = os.environ.get("GEMINI_API_KEY", "").strip()
             has_key_param = "key=" in subpath
 
             if not has_key_param and env_key:
@@ -303,7 +304,7 @@ class FastProxyHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 "Accept": "application/json"
             }
             # Forward x-goog-api-key header if sent by client or from env
-            header_key = self.headers.get("x-goog-api-key") or env_key
+            header_key = (self.headers.get("x-goog-api-key") or env_key).strip()
             if header_key:
                 headers["x-goog-api-key"] = header_key
 
@@ -313,10 +314,11 @@ class FastProxyHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 headers=headers,
                 method=method
             )
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=90) as resp:
                 resp_data = resp.read()
                 self.send_response(resp.status)
                 self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
+                self.send_header("Cache-Control", "no-store")
                 self._send_cors_headers()
                 self.end_headers()
                 self.wfile.write(resp_data)

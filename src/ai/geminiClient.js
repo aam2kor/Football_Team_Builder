@@ -4,56 +4,215 @@
  * using structured JSON schemas and responseMimeType: "application/json".
  */
 
-export const GEMINI_DEFAULT_MODEL = "gemini-flash-latest";
+export const GEMINI_AUTO_MODEL = "auto";
+export const GEMINI_DEFAULT_MODEL = "auto";
 export const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
+const GEMINI_FALLBACK_MODELS = [
+  "gemini-pro-latest",
+  "gemini-flash-latest",
+  "gemini-3.8-flash",
+  "gemini-3-flash-preview",
+  "gemini-2.5-pro",
+  "gemini-2.5-flash"
+];
+
+let _modelListCache = { key: null, models: [], fetchedAt: 0 };
+let _lastResolvedModel = "gemini-pro-latest";
+
+export function getLastResolvedGeminiModel() {
+  return _lastResolvedModel;
+}
+
+function sanitizeApiKey(apiKey) {
+  return String(apiKey || "").replace(/[\r\n\t\s]+/g, "").trim();
+}
+
 /**
- * Helper to call Gemini API directly or via local server proxy
+ * Scores a Gemini model ID so that the latest & most capable text/reasoning model ranks #1.
  */
-async function callGeminiGenerateContent(model, apiKey, payload) {
-  const targetModel = model || GEMINI_DEFAULT_MODEL;
-  
-  // Try direct Google Generative Language API endpoint first
-  const directUrl = `${GEMINI_API_BASE}/${targetModel}:generateContent?key=${apiKey || ""}`;
-  const proxyUrl = `/api/gemini/${targetModel}:generateContent${apiKey ? `?key=${apiKey}` : ""}`;
-
-  const candidates = apiKey ? [directUrl, proxyUrl] : [proxyUrl, directUrl];
-  let lastError = null;
-
-  const headers = {
-    "Content-Type": "application/json"
-  };
-  if (apiKey) {
-    headers["x-goog-api-key"] = apiKey;
+export function rankGeminiModelCapability(modelId = "") {
+  const id = modelId.toLowerCase();
+  if (!id.startsWith("gemini-")) return -1000;
+  // Exclude non-chat / specialized media or embedding models
+  if (/(embedding|imagen|veo|tts|audio|live|aqa|robotics|computer-use|image-generation|nano)/i.test(id)) {
+    return -1000;
   }
 
-  for (const url of candidates) {
+  let score = 0;
+  // Explicit "-latest" aliases get high priority
+  if (id === "gemini-pro-latest") score += 920;
+  else if (id === "gemini-flash-latest") score += 860;
+  else if (id === "gemini-flash-lite-latest") score += 780;
+
+  // Generation version number (e.g. gemini-4, gemini-3.8, gemini-3.1, gemini-2.5)
+  const verMatch = id.match(/^gemini-(\d+(?:\.\d+)?)/);
+  if (verMatch) {
+    score += parseFloat(verMatch[1]) * 200;
+  }
+
+  // Capability tier within generation
+  if (/(carbon|ultra|pro)/.test(id)) score += 60;
+  else if (/(neon)/.test(id)) score += 55;
+  else if (/(hydrogen)/.test(id)) score += 45;
+  else if (/flash-lite/.test(id)) score += 10;
+  else if (/flash/.test(id)) score += 35;
+
+  // Prefer stable over exp/preview slightly within same version+tier
+  if (/exp/.test(id)) score -= 12;
+  else if (/preview/.test(id)) score -= 5;
+
+  return score;
+}
+
+/**
+ * Dynamically fetches live generateContent-capable Gemini models for the user's API key,
+ * sorted from latest & most capable to fastest/fallback.
+ */
+export async function listGeminiModels(apiKey = "", forceRefresh = false) {
+  const cleanKey = sanitizeApiKey(apiKey);
+  const now = Date.now();
+  if (!forceRefresh && _modelListCache.key === cleanKey && _modelListCache.models.length > 0 && (now - _modelListCache.fetchedAt) < 10 * 60 * 1000) {
+    return _modelListCache.models;
+  }
+
+  const encodedKey = encodeURIComponent(cleanKey);
+  const directUrl = cleanKey ? `${GEMINI_API_BASE}?key=${encodedKey}` : GEMINI_API_BASE;
+  const proxyUrl = cleanKey ? `/api/gemini?key=${encodedKey}` : "/api/gemini";
+  const urls = cleanKey ? [directUrl, proxyUrl] : [proxyUrl, directUrl];
+
+  const headers = { "Accept": "application/json" };
+  if (cleanKey) headers["x-goog-api-key"] = cleanKey;
+
+  for (const url of urls) {
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 60000);
-
-      const res = await fetch(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(payload),
-        signal: controller.signal
-      });
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      const res = await fetch(url, { method: "GET", cache: "no-store", headers, signal: controller.signal });
       clearTimeout(timeoutId);
+      if (!res.ok) continue;
 
-      if (res.ok) {
-        const data = await res.json();
-        return data;
+      const data = await res.json();
+      const rawModels = Array.isArray(data.models) ? data.models : [];
+      const supported = rawModels
+        .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+        .map(m => ({
+          id: String(m.name || "").replace(/^models\//, ""),
+          displayName: m.displayName || String(m.name || "").replace(/^models\//, ""),
+          score: rankGeminiModelCapability(String(m.name || "").replace(/^models\//, ""))
+        }))
+        .filter(m => m.id && m.score > 0)
+        .sort((a, b) => b.score - a.score);
+
+      if (supported.length > 0) {
+        _modelListCache = { key: cleanKey, models: supported, fetchedAt: now };
+        return supported;
       }
+    } catch (e) {
+      // Try next endpoint
+    }
+  }
+  return [];
+}
 
-      const errBody = await res.text();
-      let parsedErr = errBody;
-      try {
-        const j = JSON.parse(errBody);
-        parsedErr = j.error?.message || errBody;
-      } catch (e) {}
-      lastError = new Error(`Gemini API error (HTTP ${res.status}): ${parsedErr}`);
-    } catch (err) {
-      lastError = err;
+/**
+ * Helper to call Gemini API reliably with:
+ * - API key sanitization
+ * - Live model discovery for "auto" (latest & most capable)
+ * - Automatic model fallback on 404 / deprecated model IDs
+ * - Exponential backoff retry on transient 429 / 5xx / timeout errors
+ * - Direct + local proxy fallback
+ */
+async function callGeminiGenerateContent(model, apiKey, payload) {
+  const cleanKey = sanitizeApiKey(apiKey);
+  const requested = (model || GEMINI_DEFAULT_MODEL).trim();
+
+  let modelQueue = [];
+  const discovered = await listGeminiModels(cleanKey);
+  const discoveredIds = discovered.map(m => m.id);
+
+  if (!requested || requested === GEMINI_AUTO_MODEL) {
+    modelQueue = [...discoveredIds, ...GEMINI_FALLBACK_MODELS];
+  } else {
+    modelQueue = [requested, ...discoveredIds, ...GEMINI_FALLBACK_MODELS];
+  }
+  // Deduplicate preserving priority order, cap at 5 attempts across models
+  modelQueue = Array.from(new Set(modelQueue.filter(Boolean))).slice(0, 5);
+
+  const headers = { "Content-Type": "application/json" };
+  if (cleanKey) headers["x-goog-api-key"] = cleanKey;
+
+  let lastError = null;
+  const encodedKey = encodeURIComponent(cleanKey);
+
+  for (const targetModel of modelQueue) {
+    const directUrl = `${GEMINI_API_BASE}/${encodeURIComponent(targetModel)}:generateContent${cleanKey ? `?key=${encodedKey}` : ""}`;
+    const proxyUrl = `/api/gemini/${encodeURIComponent(targetModel)}:generateContent${cleanKey ? `?key=${encodedKey}` : ""}`;
+    const endpoints = cleanKey ? [directUrl, proxyUrl] : [proxyUrl, directUrl];
+
+    let modelNotFound = false;
+
+    for (const url of endpoints) {
+      const maxRetries = 2;
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 90000);
+
+          const res = await fetch(url, {
+            method: "POST",
+            cache: "no-store",
+            headers,
+            body: JSON.stringify(payload),
+            signal: controller.signal
+          });
+          clearTimeout(timeoutId);
+
+          if (res.ok) {
+            const data = await res.json();
+            _lastResolvedModel = targetModel;
+            return data;
+          }
+
+          const errBody = await res.text();
+          let parsedErr = errBody;
+          try {
+            const j = JSON.parse(errBody);
+            parsedErr = j.error?.message || errBody;
+          } catch (e) {}
+
+          lastError = new Error(`Gemini API error (HTTP ${res.status} on ${targetModel}): ${parsedErr}`);
+
+          // Invalid API key / unauthorized -> stop immediately, no point retrying other models
+          if (res.status === 401 || res.status === 403 || /API_KEY_INVALID|API key not valid/i.test(parsedErr)) {
+            throw lastError;
+          }
+
+          // Model not found / unsupported -> break to try next fallback model
+          if (res.status === 404 || /not found|not supported for generateContent/i.test(parsedErr)) {
+            modelNotFound = true;
+            break;
+          }
+
+          // Transient rate-limit or server error -> backoff and retry
+          if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
+            await new Promise(r => setTimeout(r, 1000 * Math.pow(2, attempt)));
+            continue;
+          }
+          break;
+        } catch (err) {
+          lastError = err;
+          if (/API_KEY_INVALID|API key not valid|HTTP 401|HTTP 403/i.test(err.message || "")) {
+            throw err;
+          }
+          if (attempt < maxRetries && err.name === "AbortError") {
+            await new Promise(r => setTimeout(r, 1000));
+            continue;
+          }
+          break;
+        }
+      }
+      if (modelNotFound) break;
     }
   }
 
@@ -61,14 +220,15 @@ async function callGeminiGenerateContent(model, apiKey, payload) {
 }
 
 /**
- * Tests connection to Google Gemini API
+ * Tests connection to Google Gemini API and discovers live available models
  * @param {string} apiKey
  * @param {string} model
- * @returns {Promise<{ ok: boolean, error?: string, model?: string }>}
+ * @returns {Promise<{ ok: boolean, error?: string, model?: string, availableModels?: Array }>}
  */
 export async function testGeminiConnection(apiKey = "", model = GEMINI_DEFAULT_MODEL) {
-  const targetModel = model || GEMINI_DEFAULT_MODEL;
-  
+  const cleanKey = sanitizeApiKey(apiKey);
+  const targetModel = (model || GEMINI_DEFAULT_MODEL).trim();
+
   const payload = {
     contents: [
       {
@@ -84,19 +244,21 @@ export async function testGeminiConnection(apiKey = "", model = GEMINI_DEFAULT_M
   };
 
   try {
-    const data = await callGeminiGenerateContent(targetModel, apiKey, payload);
+    const availableModels = await listGeminiModels(cleanKey, true);
+    const data = await callGeminiGenerateContent(targetModel, cleanKey, payload);
     const candidate = data.candidates?.[0];
     if (!candidate) {
       return { ok: false, error: "No response candidates returned by Gemini" };
     }
     return {
       ok: true,
-      model: targetModel
+      model: _lastResolvedModel,
+      availableModels
     };
   } catch (err) {
     let msg = err.message || "Failed to reach Gemini API";
-    if (msg.includes("API key not valid") || msg.includes("API_KEY_INVALID") || msg.includes("400")) {
-      msg = "Invalid Gemini API Key. Please verify your key at https://aistudio.google.com/app/apikey";
+    if (/API key not valid|API_KEY_INVALID|HTTP 401|HTTP 403/i.test(msg)) {
+      msg = "Invalid or unauthorized Gemini API Key. Please verify your key at https://aistudio.google.com/app/apikey";
     }
     return { ok: false, error: msg };
   }

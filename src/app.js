@@ -2,6 +2,7 @@ import { PlayerDatabase, calculateOvr } from "./storage/db.js";
 import { buildBalancedTeams, scoreTeamBalance, calculateTeamStats, FORM_MODIFIERS, getEffectivePlayerStats, DEFAULT_SECTOR_WEIGHTS, cloneSectorWeights, getPlayerMetricScore } from "./engine/balancer.js";
 import { FORMATIONS, getFormationsForSize, assignPlayersToFormation } from "./engine/formations.js";
 import { loadAiConfig, saveAiConfig, testAiConnection, testOllamaConnection, testGeminiConnection, queryAiCoach, queryAiPureTeamSplit, queryLeagueInsights, refineDraftWithAi, getAiScoutRecommendations } from "./ai/ollamaClient.js";
+import { listGeminiModels, getLastResolvedGeminiModel } from "./ai/geminiClient.js";
 import {
   fetchLeagueMatches,
   computeHeadToHeadSummary,
@@ -1190,6 +1191,49 @@ function setupAiEvents() {
     }
   });
 
+  const populateGeminiModelDropdown = (models = [], preferredValue = null) => {
+    const select = document.getElementById("ai-settings-gemini-model");
+    if (!select) return;
+    const currentVal = preferredValue || select.value || state.aiConfig.geminiModel || "auto";
+    const baseOptions = [
+      { id: "auto", label: "Auto — Latest & Most Capable Gemini (Recommended)" },
+      { id: "gemini-pro-latest", label: "gemini-pro-latest (Always Latest Pro)" },
+      { id: "gemini-flash-latest", label: "gemini-flash-latest (Always Latest Flash)" },
+      { id: "gemini-flash-lite-latest", label: "gemini-flash-lite-latest (Always Latest Flash-Lite)" }
+    ];
+    const seen = new Set(baseOptions.map(o => o.id));
+    const liveOptions = (models || [])
+      .filter(m => m && m.id && !seen.has(m.id))
+      .slice(0, 12)
+      .map(m => ({ id: m.id, label: `${m.id} (${m.displayName || "Live"})` }));
+    const allOptions = [...baseOptions, ...liveOptions];
+    select.innerHTML = allOptions
+      .map(o => `<option value="${o.id}">${o.label}</option>`)
+      .join("");
+    select.value = allOptions.some(o => o.id === currentVal) ? currentVal : "auto";
+  };
+
+  document.getElementById("btn-fetch-gemini-models")?.addEventListener("click", async () => {
+    const key = document.getElementById("ai-settings-gemini-key")?.value?.trim() || "";
+    const resultBox = document.getElementById("ai-test-connection-result");
+    if (resultBox) {
+      resultBox.className = "p-2.5 rounded-xl text-[11px] font-mono bg-slate-900 border border-slate-700 text-slate-300";
+      resultBox.textContent = "Fetching live Gemini models for your API key...";
+      resultBox.classList.remove("hidden");
+    }
+    const models = await listGeminiModels(key, true);
+    if (models.length > 0) {
+      populateGeminiModelDropdown(models);
+      if (resultBox) {
+        resultBox.className = "p-2.5 rounded-xl text-[11px] font-mono bg-emerald-950/60 border border-emerald-500/50 text-emerald-300";
+        resultBox.innerHTML = `✅ Discovered ${models.length} live Gemini models. Top recommended: <strong>${models[0].id}</strong>.`;
+      }
+    } else if (resultBox) {
+      resultBox.className = "p-2.5 rounded-xl text-[11px] font-mono bg-amber-950/60 border border-amber-500/50 text-amber-300";
+      resultBox.textContent = "⚠️ Could not fetch live models. Check your Gemini API key and internet connection.";
+    }
+  });
+
   // Test Connection in Modal
   document.getElementById("btn-test-ai-connection")?.addEventListener("click", async () => {
     const secGemini = document.getElementById("ai-section-gemini");
@@ -1204,12 +1248,15 @@ function setupAiEvents() {
 
     if (isGemini) {
       const key = document.getElementById("ai-settings-gemini-key")?.value?.trim() || "";
-      const model = document.getElementById("ai-settings-gemini-model")?.value || "gemini-flash-latest";
+      const model = document.getElementById("ai-settings-gemini-model")?.value || "auto";
       const testRes = await testGeminiConnection(key, model);
+      if (testRes.ok && Array.isArray(testRes.availableModels) && testRes.availableModels.length > 0) {
+        populateGeminiModelDropdown(testRes.availableModels, model);
+      }
       if (resultBox) {
         if (testRes.ok) {
           resultBox.className = "p-2.5 rounded-xl text-[11px] font-mono bg-emerald-950/60 border border-emerald-500/50 text-emerald-300";
-          resultBox.innerHTML = `✅ Connected to Google Gemini (${testRes.model})!<br>Ready for AI Coach, Draft Refinement & League Insights.`;
+          resultBox.innerHTML = `✅ Connected to Google Gemini (<strong>${testRes.model}</strong>)!<br>Ready for Pure AI Squad Selection, AI Coach &amp; League Insights.`;
         } else {
           resultBox.className = "p-2.5 rounded-xl text-[11px] font-mono bg-red-950/60 border border-red-500/50 text-red-300";
           resultBox.innerHTML = `❌ Connection failed: ${testRes.error}`;
@@ -1240,7 +1287,7 @@ function setupAiEvents() {
     state.aiConfig.endpoint = document.getElementById("ai-settings-endpoint")?.value?.trim() || "http://localhost:11434";
     state.aiConfig.model = document.getElementById("ai-settings-model")?.value?.trim() || "qwen2.5-coder:1.5b";
     state.aiConfig.geminiApiKey = document.getElementById("ai-settings-gemini-key")?.value?.trim() || "";
-    state.aiConfig.geminiModel = document.getElementById("ai-settings-gemini-model")?.value || "gemini-flash-latest";
+    state.aiConfig.geminiModel = document.getElementById("ai-settings-gemini-model")?.value || "auto";
 
     saveAiConfig(state.aiConfig);
     closeAiSettingsModal();
@@ -1745,7 +1792,10 @@ function renderAiCoachBriefing() {
 
   if (state.aiCoachBriefing) {
     textEl.textContent = `"${state.aiCoachBriefing}"`;
-    const modelLabel = state.aiConfig.provider === "gemini" ? `Google Gemini (${state.aiConfig.geminiModel || 'gemini-flash-latest'})` : `Ollama (${state.aiConfig.model})`;
+    const activeModelLabel = state.aiConfig.geminiModel === "auto" || !state.aiConfig.geminiModel
+      ? getLastResolvedGeminiModel()
+      : state.aiConfig.geminiModel;
+    const modelLabel = state.aiConfig.provider === "gemini" ? `Google Gemini (${activeModelLabel})` : `Ollama (${state.aiConfig.model})`;
     if (labelEl) labelEl.textContent = `Model: ${modelLabel}`;
 
     if (swapsContainer && swapsList) {
@@ -1815,7 +1865,11 @@ function openAiSettingsModal() {
   if (endpointInput) endpointInput.value = state.aiConfig.endpoint || "http://localhost:11434";
   if (modelInput) modelInput.value = state.aiConfig.model || "qwen2.5-coder:1.5b";
   if (geminiKeyInput) geminiKeyInput.value = state.aiConfig.geminiApiKey || "";
-  if (geminiModelSelect) geminiModelSelect.value = state.aiConfig.geminiModel || "gemini-flash-latest";
+  if (geminiModelSelect) {
+    const savedModel = state.aiConfig.geminiModel || "auto";
+    const hasOption = Array.from(geminiModelSelect.options).some(opt => opt.value === savedModel);
+    geminiModelSelect.value = hasOption ? savedModel : "auto";
+  }
   if (resultBox) resultBox.classList.add("hidden");
 
   // Set active provider tab
