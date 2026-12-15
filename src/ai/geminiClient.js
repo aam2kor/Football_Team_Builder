@@ -18,7 +18,8 @@ const GEMINI_FALLBACK_MODELS = [
 ];
 
 let _modelListCache = { key: null, models: [], fetchedAt: 0 };
-let _lastResolvedModel = "gemini-pro-latest";
+let _lastResolvedModel = "gemini-flash-latest";
+const _quotaCooldown = new Map(); // modelId -> expiresAt timestamp (skip 429'd models for 5 mins)
 
 export function getLastResolvedGeminiModel() {
   return _lastResolvedModel;
@@ -26,6 +27,14 @@ export function getLastResolvedGeminiModel() {
 
 function sanitizeApiKey(apiKey) {
   return String(apiKey || "").replace(/[\r\n\t\s]+/g, "").trim();
+}
+
+function isLocalhostApp() {
+  try {
+    return typeof window !== "undefined" && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  } catch (e) {
+    return false;
+  }
 }
 
 /**
@@ -78,8 +87,9 @@ export async function listGeminiModels(apiKey = "", forceRefresh = false) {
 
   const encodedKey = encodeURIComponent(cleanKey);
   const directUrl = cleanKey ? `${GEMINI_API_BASE}?key=${encodedKey}` : GEMINI_API_BASE;
-  const proxyUrl = cleanKey ? `/api/gemini?key=${encodedKey}` : "/api/gemini";
-  const urls = cleanKey ? [directUrl, proxyUrl] : [proxyUrl, directUrl];
+  const proxyUrl = "/api/gemini";
+  // Prefer local server proxy first when running on localhost to avoid browser CORS/network stalls
+  const urls = isLocalhostApp() ? [proxyUrl, directUrl] : (cleanKey ? [directUrl, proxyUrl] : [proxyUrl, directUrl]);
 
   const headers = { "Accept": "application/json" };
   if (cleanKey) headers["x-goog-api-key"] = cleanKey;
@@ -87,7 +97,7 @@ export async function listGeminiModels(apiKey = "", forceRefresh = false) {
   for (const url of urls) {
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      const timeoutId = setTimeout(() => controller.abort(), 6000);
       const res = await fetch(url, { method: "GET", cache: "no-store", headers, signal: controller.signal });
       clearTimeout(timeoutId);
       if (!res.ok) continue;
@@ -123,12 +133,15 @@ export async function listGeminiModels(apiKey = "", forceRefresh = false) {
  * - Exponential backoff retry on transient 429 / 5xx / timeout errors
  * - Direct + local proxy fallback
  */
-async function callGeminiGenerateContent(model, apiKey, payload) {
+async function callGeminiGenerateContent(model, apiKey, payload, callOptions = {}) {
   const cleanKey = sanitizeApiKey(apiKey);
   const requested = (model || GEMINI_DEFAULT_MODEL).trim();
+  const timeoutMs = callOptions.timeoutMs || 60000;
+  const maxRetries = callOptions.maxRetries !== undefined ? callOptions.maxRetries : 1;
+  const now = Date.now();
 
   let modelQueue = [];
-  const discovered = await listGeminiModels(cleanKey);
+  const discovered = callOptions.skipDiscovery ? [] : await listGeminiModels(cleanKey);
   const discoveredIds = discovered.map(m => m.id);
 
   if (!requested || requested === GEMINI_AUTO_MODEL) {
@@ -136,28 +149,32 @@ async function callGeminiGenerateContent(model, apiKey, payload) {
   } else {
     modelQueue = [requested, ...discoveredIds, ...GEMINI_FALLBACK_MODELS];
   }
-  // Deduplicate preserving priority order, cap at 5 attempts across models
-  modelQueue = Array.from(new Set(modelQueue.filter(Boolean))).slice(0, 5);
+  // Deduplicate and move quota-cooled-down (429) models to the back so working models run immediately
+  const uniqueModels = Array.from(new Set(modelQueue.filter(Boolean)));
+  const readyModels = uniqueModels.filter(m => (_quotaCooldown.get(m) || 0) <= now);
+  const cooledModels = uniqueModels.filter(m => (_quotaCooldown.get(m) || 0) > now);
+  modelQueue = [...readyModels, ...cooledModels].slice(0, 5);
 
   const headers = { "Content-Type": "application/json" };
   if (cleanKey) headers["x-goog-api-key"] = cleanKey;
 
   let lastError = null;
   const encodedKey = encodeURIComponent(cleanKey);
+  const preferProxy = isLocalhostApp();
 
   for (const targetModel of modelQueue) {
     const directUrl = `${GEMINI_API_BASE}/${encodeURIComponent(targetModel)}:generateContent${cleanKey ? `?key=${encodedKey}` : ""}`;
-    const proxyUrl = `/api/gemini/${encodeURIComponent(targetModel)}:generateContent${cleanKey ? `?key=${encodedKey}` : ""}`;
-    const endpoints = cleanKey ? [directUrl, proxyUrl] : [proxyUrl, directUrl];
+    // Send API key via x-goog-api-key header to local proxy (keeps key out of server URL logs)
+    const proxyUrl = `/api/gemini/${encodeURIComponent(targetModel)}:generateContent`;
+    const endpoints = preferProxy ? [proxyUrl, directUrl] : (cleanKey ? [directUrl, proxyUrl] : [proxyUrl, directUrl]);
 
-    let modelNotFound = false;
+    let switchToNextModel = false;
 
     for (const url of endpoints) {
-      const maxRetries = 2;
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
         try {
           const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 90000);
+          const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
           const res = await fetch(url, {
             method: "POST",
@@ -171,6 +188,7 @@ async function callGeminiGenerateContent(model, apiKey, payload) {
           if (res.ok) {
             const data = await res.json();
             _lastResolvedModel = targetModel;
+            _quotaCooldown.delete(targetModel);
             return data;
           }
 
@@ -183,20 +201,23 @@ async function callGeminiGenerateContent(model, apiKey, payload) {
 
           lastError = new Error(`Gemini API error (HTTP ${res.status} on ${targetModel}): ${parsedErr}`);
 
-          // Invalid API key / unauthorized -> stop immediately, no point retrying other models
+          // Invalid API key / unauthorized -> fail fast immediately
           if (res.status === 401 || res.status === 403 || /API_KEY_INVALID|API key not valid/i.test(parsedErr)) {
             throw lastError;
           }
 
-          // Model not found / unsupported -> break to try next fallback model
-          if (res.status === 404 || /not found|not supported for generateContent/i.test(parsedErr)) {
-            modelNotFound = true;
+          // Model not found OR Quota exceeded (429) -> immediately fall back to next model instead of stalling!
+          if (res.status === 404 || res.status === 429 || /not found|not supported for generateContent|quota|rate limit/i.test(parsedErr)) {
+            if (res.status === 429) {
+              _quotaCooldown.set(targetModel, Date.now() + 5 * 60 * 1000);
+            }
+            switchToNextModel = true;
             break;
           }
 
-          // Transient rate-limit or server error -> backoff and retry
-          if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
-            await new Promise(r => setTimeout(r, 1000 * Math.pow(2, attempt)));
+          // Transient 5xx -> short backoff and retry once
+          if (res.status >= 500 && attempt < maxRetries) {
+            await new Promise(r => setTimeout(r, 1000));
             continue;
           }
           break;
@@ -205,14 +226,10 @@ async function callGeminiGenerateContent(model, apiKey, payload) {
           if (/API_KEY_INVALID|API key not valid|HTTP 401|HTTP 403/i.test(err.message || "")) {
             throw err;
           }
-          if (attempt < maxRetries && err.name === "AbortError") {
-            await new Promise(r => setTimeout(r, 1000));
-            continue;
-          }
           break;
         }
       }
-      if (modelNotFound) break;
+      if (switchToNextModel) break;
     }
   }
 
@@ -245,7 +262,11 @@ export async function testGeminiConnection(apiKey = "", model = GEMINI_DEFAULT_M
 
   try {
     const availableModels = await listGeminiModels(cleanKey, true);
-    const data = await callGeminiGenerateContent(targetModel, cleanKey, payload);
+    const data = await callGeminiGenerateContent(targetModel, cleanKey, payload, {
+      timeoutMs: 15000,
+      maxRetries: 0,
+      skipDiscovery: true
+    });
     const candidate = data.candidates?.[0];
     if (!candidate) {
       return { ok: false, error: "No response candidates returned by Gemini" };

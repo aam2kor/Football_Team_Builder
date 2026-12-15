@@ -1236,45 +1236,56 @@ function setupAiEvents() {
 
   // Test Connection in Modal
   document.getElementById("btn-test-ai-connection")?.addEventListener("click", async () => {
+    const testBtn = document.getElementById("btn-test-ai-connection");
     const secGemini = document.getElementById("ai-section-gemini");
     const isGemini = secGemini && !secGemini.classList.contains("hidden");
     const resultBox = document.getElementById("ai-test-connection-result");
 
+    if (testBtn) testBtn.disabled = true;
     if (resultBox) {
       resultBox.className = "p-2.5 rounded-xl text-[11px] font-mono bg-slate-900 border border-slate-700 text-slate-300";
-      resultBox.textContent = isGemini ? "Connecting to Google Gemini API..." : "Connecting to Ollama...";
+      resultBox.textContent = isGemini ? "⏳ Connecting to Google Gemini API..." : "⏳ Connecting to Ollama...";
       resultBox.classList.remove("hidden");
     }
 
-    if (isGemini) {
-      const key = document.getElementById("ai-settings-gemini-key")?.value?.trim() || "";
-      const model = document.getElementById("ai-settings-gemini-model")?.value || "auto";
-      const testRes = await testGeminiConnection(key, model);
-      if (testRes.ok && Array.isArray(testRes.availableModels) && testRes.availableModels.length > 0) {
-        populateGeminiModelDropdown(testRes.availableModels, model);
-      }
-      if (resultBox) {
-        if (testRes.ok) {
-          resultBox.className = "p-2.5 rounded-xl text-[11px] font-mono bg-emerald-950/60 border border-emerald-500/50 text-emerald-300";
-          resultBox.innerHTML = `✅ Connected to Google Gemini (<strong>${testRes.model}</strong>)!<br>Ready for Pure AI Squad Selection, AI Coach &amp; League Insights.`;
-        } else {
-          resultBox.className = "p-2.5 rounded-xl text-[11px] font-mono bg-red-950/60 border border-red-500/50 text-red-300";
-          resultBox.innerHTML = `❌ Connection failed: ${testRes.error}`;
+    try {
+      if (isGemini) {
+        const key = document.getElementById("ai-settings-gemini-key")?.value?.trim() || "";
+        const model = document.getElementById("ai-settings-gemini-model")?.value || "auto";
+        const testRes = await testGeminiConnection(key, model);
+        if (testRes.ok && Array.isArray(testRes.availableModels) && testRes.availableModels.length > 0) {
+          populateGeminiModelDropdown(testRes.availableModels, model);
+        }
+        if (resultBox) {
+          if (testRes.ok) {
+            resultBox.className = "p-2.5 rounded-xl text-[11px] font-mono bg-emerald-950/60 border border-emerald-500/50 text-emerald-300";
+            resultBox.innerHTML = `✅ Connected to Google Gemini (<strong>${testRes.model}</strong>)!<br>Ready for Pure AI Squad Selection, AI Coach &amp; League Insights.`;
+          } else {
+            resultBox.className = "p-2.5 rounded-xl text-[11px] font-mono bg-red-950/60 border border-red-500/50 text-red-300";
+            resultBox.innerHTML = `❌ Connection failed: ${testRes.error}`;
+          }
+        }
+      } else {
+        const endpoint = document.getElementById("ai-settings-endpoint")?.value?.trim() || "";
+        const model = document.getElementById("ai-settings-model")?.value?.trim() || "";
+        const testRes = await testOllamaConnection(endpoint, model);
+        if (resultBox) {
+          if (testRes.ok) {
+            resultBox.className = "p-2.5 rounded-xl text-[11px] font-mono bg-emerald-950/60 border border-emerald-500/50 text-emerald-300";
+            resultBox.innerHTML = `✅ Connected to Ollama!<br>Available models: ${testRes.models.join(", ") || "None"}<br>${testRes.hasTargetModel ? "🎯 Target model '" + model + "' is ready!" : "⚠️ Note: Target model '" + model + "' not found in list."}`;
+          } else {
+            resultBox.className = "p-2.5 rounded-xl text-[11px] font-mono bg-red-950/60 border border-red-500/50 text-red-300";
+            resultBox.innerHTML = `❌ Connection failed: ${testRes.error}`;
+          }
         }
       }
-    } else {
-      const endpoint = document.getElementById("ai-settings-endpoint")?.value?.trim() || "";
-      const model = document.getElementById("ai-settings-model")?.value?.trim() || "";
-      const testRes = await testOllamaConnection(endpoint, model);
+    } catch (err) {
       if (resultBox) {
-        if (testRes.ok) {
-          resultBox.className = "p-2.5 rounded-xl text-[11px] font-mono bg-emerald-950/60 border border-emerald-500/50 text-emerald-300";
-          resultBox.innerHTML = `✅ Connected to Ollama!<br>Available models: ${testRes.models.join(", ") || "None"}<br>${testRes.hasTargetModel ? "🎯 Target model '" + model + "' is ready!" : "⚠️ Note: Target model '" + model + "' not found in list."}`;
-        } else {
-          resultBox.className = "p-2.5 rounded-xl text-[11px] font-mono bg-red-950/60 border border-red-500/50 text-red-300";
-          resultBox.innerHTML = `❌ Connection failed: ${testRes.error}`;
-        }
+        resultBox.className = "p-2.5 rounded-xl text-[11px] font-mono bg-red-950/60 border border-red-500/50 text-red-300";
+        resultBox.textContent = `❌ Unexpected error: ${err?.message || err}`;
       }
+    } finally {
+      if (testBtn) testBtn.disabled = false;
     }
   });
 
