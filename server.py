@@ -314,7 +314,7 @@ class FastProxyHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 headers=headers,
                 method=method
             )
-            with urllib.request.urlopen(req, timeout=90) as resp:
+            with urllib.request.urlopen(req, timeout=35) as resp:
                 resp_data = resp.read()
                 self.send_response(resp.status)
                 self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
@@ -322,19 +322,27 @@ class FastProxyHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_cors_headers()
                 self.end_headers()
                 self.wfile.write(resp_data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
         except urllib.error.HTTPError as he:
-            self.send_response(he.code)
-            self.send_header("Content-Type", "application/json")
-            self._send_cors_headers()
-            self.end_headers()
-            self.wfile.write(he.read())
+            try:
+                self.send_response(he.code)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(he.read())
+            except (BrokenPipeError, ConnectionResetError):
+                pass
         except Exception as e:
             print(f"[Gemini Proxy Error] {e}", file=sys.stderr)
-            self.send_response(502)
-            self.send_header("Content-Type", "application/json")
-            self._send_cors_headers()
-            self.end_headers()
-            self.wfile.write(json.dumps({"error": f"Failed to connect to Google Gemini API: {e}"}).encode("utf-8"))
+            try:
+                self.send_response(502)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": f"Failed to connect to Google Gemini API: {e}"}).encode("utf-8"))
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
 def prefetch_upstream_matches():
     """Pre-fetches matches on startup without crashing the background thread if offline."""

@@ -2760,32 +2760,30 @@ export function buildActiveSquadAiDossier(selectedPlayers = [], matches = [], ma
   const chemKrypto = computeChemistryAndKryptoniteStats(matches, 2);
   const activeGoldenDuos = (chemKrypto.goldenDuos || [])
     .filter(d => activeNamesLower.has(d.p1.toLowerCase()) && activeNamesLower.has(d.p2.toLowerCase()))
-    .slice(0, 8);
+    .slice(0, 5);
   const activeCursedDuos = (chemKrypto.cursedDuos || [])
     .filter(d => activeNamesLower.has(d.p1.toLowerCase()) && activeNamesLower.has(d.p2.toLowerCase()))
-    .slice(0, 6);
+    .slice(0, 4);
   const activeRivalries = (chemKrypto.kryptoniteRivalries || [])
     .filter(k => activeNamesLower.has(k.dominant.toLowerCase()) && activeNamesLower.has(k.victim.toLowerCase()))
-    .slice(0, 6);
+    .slice(0, 4);
 
   const h2h = computeHeadToHeadSummary(matches);
-  const recentMatches = (h2h.matchHistory || []).slice(0, 8);
+  const recentMatches = (h2h.matchHistory || []).slice(0, 5);
   const giantKillers = computeGiantKillersAndClosers(matches);
   const upsetSummary = giantKillers.leagueUpsetSummary || {};
 
-  // Format crisp prompt text
+  // Compact 1-line-per-player format (~45% fewer tokens for fast LLM response)
   const playerLines = playerProfiles.map(p => {
     const a = p.effectiveAttributes;
     const secStr = p.secondaryPosition && p.secondaryPosition !== p.position ? `/${p.secondaryPosition}` : "";
-    const gkTag = p.gkRole === "gk_only" ? "GK_ONLY (Full-Match GK)" : p.gkRole === "outfield_only" ? "OUTFIELD_ONLY (No GK)" : "WILLING_GK";
-    const chemStr = p.chemistryPartners.length > 0 ? p.chemistryPartners.join(", ") : "None";
+    const gkTag = p.gkRole === "gk_only" ? "GK_ONLY" : p.gkRole === "outfield_only" ? "OUTFIELD_ONLY" : "WILLING_GK";
+    const chemStr = p.chemistryPartners.length > 0 ? ` Chem:[${p.chemistryPartners.join(",")}]` : "";
     const histStr = p.history
-      ? `History: ${p.history.matches}M (${p.history.wins}W-${p.history.draws}D-${p.history.losses}L, ${p.history.winRate}%), ${p.history.goals}G, GD/M: ${p.history.gdPerMatch >= 0 ? "+" : ""}${p.history.gdPerMatch}, PerfRank: ${p.history.rankScore}`
-      : "History: 0M";
-    const notesStr = p.notes ? ` | Notes: "${p.notes}"` : "";
-    return `  - "${p.name}" [Pos: ${p.position}${secStr}, Foot: ${p.preferredFoot}, GK Role: ${gkTag}, Fit: ${p.fitness}%, Form: ${p.form}, OVR: ${p.ovr} (Eff: ${p.effectiveOvr})]
-    Eff Attrs: PAC:${a.pac || 70} SHO:${a.sho || 70} PAS:${a.pas || 70} DRI:${a.dri || 70} DEF:${a.def || 70} PHY:${a.phy || 70} GK:${a.gk || 20} | Eff Sector Scores: ATT:${p.sectorScores.attack} MID:${p.sectorScores.midfield} DEF:${p.sectorScores.defense}
-    DB Chem: [${chemStr}] | ${histStr}${notesStr}`;
+      ? ` ${p.history.matches}M(${p.history.wins}W-${p.history.losses}L,${p.history.goals}G,GD${p.history.gdPerMatch >= 0 ? "+" : ""}${p.history.gdPerMatch},Rk:${p.history.rankScore})`
+      : "";
+    const notesStr = p.notes ? ` Note:"${p.notes.slice(0, 60)}"` : "";
+    return `- ${p.name} [${p.position}${secStr},${p.preferredFoot[0]},${gkTag},Fit:${p.fitness}%,${p.form},OVR:${p.ovr}->${p.effectiveOvr}] ATT:${p.sectorScores.attack} MID:${p.sectorScores.midfield} DEF:${p.sectorScores.defense} GK:${a.gk || 20} PAC:${a.pac || 70} SHO:${a.sho || 70}${chemStr}${histStr}${notesStr}`;
   }).join("\n");
 
   let insightsSection = "\n=== ACTIVE-SQUAD HISTORICAL INSIGHTS (FILTERED TO TODAY'S PLAYERS) ===\n";

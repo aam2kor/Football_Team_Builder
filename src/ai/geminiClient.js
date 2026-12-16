@@ -9,12 +9,11 @@ export const GEMINI_DEFAULT_MODEL = "auto";
 export const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
 const GEMINI_FALLBACK_MODELS = [
-  "gemini-pro-latest",
   "gemini-flash-latest",
+  "gemini-pro-latest",
+  "gemini-2.5-flash",
   "gemini-3.8-flash",
-  "gemini-3-flash-preview",
-  "gemini-2.5-pro",
-  "gemini-2.5-flash"
+  "gemini-flash-lite-latest"
 ];
 
 let _modelListCache = { key: null, models: [], fetchedAt: 0 };
@@ -43,16 +42,20 @@ function isLocalhostApp() {
 export function rankGeminiModelCapability(modelId = "") {
   const id = modelId.toLowerCase();
   if (!id.startsWith("gemini-")) return -1000;
-  // Exclude non-chat / specialized media or embedding models
-  if (/(embedding|imagen|veo|tts|audio|live|aqa|robotics|computer-use|image-generation|nano)/i.test(id)) {
+  // Exclude non-chat / specialized media, embedding, or internal experimental models
+  if (/(embedding|imagen|veo|tts|audio|live|aqa|robotics|computer-use|image-generation|nano|argon)/i.test(id)) {
+    return -1000;
+  }
+  // Must be a recognized text/reasoning tier
+  if (!/(pro|flash|carbon|neon|hydrogen)/.test(id)) {
     return -1000;
   }
 
   let score = 0;
-  // Explicit "-latest" aliases get high priority
-  if (id === "gemini-pro-latest") score += 920;
-  else if (id === "gemini-flash-latest") score += 860;
-  else if (id === "gemini-flash-lite-latest") score += 780;
+  // Explicit "-latest" aliases get top priority for fast, stable production routing
+  if (id === "gemini-flash-latest") score += 940;
+  else if (id === "gemini-pro-latest") score += 920;
+  else if (id === "gemini-flash-lite-latest") score += 800;
 
   // Generation version number (e.g. gemini-4, gemini-3.8, gemini-3.1, gemini-2.5)
   const verMatch = id.match(/^gemini-(\d+(?:\.\d+)?)/);
@@ -136,8 +139,8 @@ export async function listGeminiModels(apiKey = "", forceRefresh = false) {
 async function callGeminiGenerateContent(model, apiKey, payload, callOptions = {}) {
   const cleanKey = sanitizeApiKey(apiKey);
   const requested = (model || GEMINI_DEFAULT_MODEL).trim();
-  const timeoutMs = callOptions.timeoutMs || 60000;
-  const maxRetries = callOptions.maxRetries !== undefined ? callOptions.maxRetries : 1;
+  const timeoutMs = callOptions.timeoutMs || 28000;
+  const maxRetries = callOptions.maxRetries !== undefined ? callOptions.maxRetries : 0;
   const now = Date.now();
 
   let modelQueue = [];
@@ -149,11 +152,11 @@ async function callGeminiGenerateContent(model, apiKey, payload, callOptions = {
   } else {
     modelQueue = [requested, ...discoveredIds, ...GEMINI_FALLBACK_MODELS];
   }
-  // Deduplicate and move quota-cooled-down (429) models to the back so working models run immediately
+  // Deduplicate and move quota/overload cooled-down models to the back so healthy models run immediately
   const uniqueModels = Array.from(new Set(modelQueue.filter(Boolean)));
   const readyModels = uniqueModels.filter(m => (_quotaCooldown.get(m) || 0) <= now);
   const cooledModels = uniqueModels.filter(m => (_quotaCooldown.get(m) || 0) > now);
-  modelQueue = [...readyModels, ...cooledModels].slice(0, 5);
+  modelQueue = [...readyModels, ...cooledModels].slice(0, 4);
 
   const headers = { "Content-Type": "application/json" };
   if (cleanKey) headers["x-goog-api-key"] = cleanKey;
@@ -168,9 +171,23 @@ async function callGeminiGenerateContent(model, apiKey, payload, callOptions = {
     const proxyUrl = `/api/gemini/${encodeURIComponent(targetModel)}:generateContent`;
     const endpoints = preferProxy ? [proxyUrl, directUrl] : (cleanKey ? [directUrl, proxyUrl] : [proxyUrl, directUrl]);
 
+    // Bound thinking tokens on thinking-capable models so responses finish in ~3-6s instead of 90s
+    let requestPayload = payload;
+    const supportsThinkingBudget = /(gemini-2\.5|gemini-3|gemini-flash-latest|gemini-pro-latest)/i.test(targetModel);
+    if (callOptions.thinkingBudget !== undefined && supportsThinkingBudget && payload?.generationConfig) {
+      requestPayload = {
+        ...payload,
+        generationConfig: {
+          ...payload.generationConfig,
+          thinkingConfig: { thinkingBudget: callOptions.thinkingBudget }
+        }
+      };
+    }
+
     let switchToNextModel = false;
 
     for (const url of endpoints) {
+      let strippedThinking = false;
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
         try {
           const controller = new AbortController();
@@ -180,7 +197,7 @@ async function callGeminiGenerateContent(model, apiKey, payload, callOptions = {
             method: "POST",
             cache: "no-store",
             headers,
-            body: JSON.stringify(payload),
+            body: JSON.stringify(requestPayload),
             signal: controller.signal
           });
           clearTimeout(timeoutId);
@@ -199,6 +216,15 @@ async function callGeminiGenerateContent(model, apiKey, payload, callOptions = {
             parsedErr = j.error?.message || errBody;
           } catch (e) {}
 
+          // If this model doesn't support thinkingConfig, strip it and retry once immediately
+          if (res.status === 400 && !strippedThinking && /thinkingConfig|thinkingBudget/i.test(parsedErr)) {
+            strippedThinking = true;
+            const { thinkingConfig, ...restGenCfg } = requestPayload.generationConfig || {};
+            requestPayload = { ...requestPayload, generationConfig: restGenCfg };
+            attempt--;
+            continue;
+          }
+
           lastError = new Error(`Gemini API error (HTTP ${res.status} on ${targetModel}): ${parsedErr}`);
 
           // Invalid API key / unauthorized -> fail fast immediately
@@ -206,25 +232,26 @@ async function callGeminiGenerateContent(model, apiKey, payload, callOptions = {
             throw lastError;
           }
 
-          // Model not found OR Quota exceeded (429) -> immediately fall back to next model instead of stalling!
-          if (res.status === 404 || res.status === 429 || /not found|not supported for generateContent|quota|rate limit/i.test(parsedErr)) {
-            if (res.status === 429) {
+          // Model not found, quota exceeded (429), or overloaded (503/502/504) -> immediately fail over to next healthy model!
+          if (res.status === 404 || res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504 || /not found|not supported for generateContent|quota|rate limit|overloaded|unavailable/i.test(parsedErr)) {
+            if (res.status === 429 || res.status === 503) {
               _quotaCooldown.set(targetModel, Date.now() + 5 * 60 * 1000);
             }
             switchToNextModel = true;
             break;
           }
 
-          // Transient 5xx -> short backoff and retry once
-          if (res.status >= 500 && attempt < maxRetries) {
-            await new Promise(r => setTimeout(r, 1000));
-            continue;
-          }
           break;
         } catch (err) {
           lastError = err;
           if (/API_KEY_INVALID|API key not valid|HTTP 401|HTTP 403/i.test(err.message || "")) {
             throw err;
+          }
+          // Timeout on a slow/stalled model -> cool it down briefly and immediately try next model
+          if (err.name === "AbortError") {
+            lastError = new Error(`Gemini timed out after ${Math.round(timeoutMs / 1000)}s on ${targetModel}`);
+            _quotaCooldown.set(targetModel, Date.now() + 2 * 60 * 1000);
+            switchToNextModel = true;
           }
           break;
         }
@@ -486,7 +513,11 @@ Output Rules:
     }
   };
 
-  const data = await callGeminiGenerateContent(model, apiKey, payload);
+  const data = await callGeminiGenerateContent(model, apiKey, payload, {
+    timeoutMs: 25000,
+    maxRetries: 0,
+    thinkingBudget: 512
+  });
   const textContent = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
   const parsed = JSON.parse(textContent);
 
@@ -689,7 +720,11 @@ Generate deep, concrete, data-grounded insights. Cross-reference player database
   const defaultMetaText = `${metaTactics.topSector.label} is the #1 match-winning sector (${metaTactics.topSector.winConversionRate}% win rate when leading), paired with ${metaTactics.topAttribute.label} (${metaTactics.topAttribute.winConversionRate}% win conversion).`;
 
   try {
-    const data = await callGeminiGenerateContent(model, apiKey, payload);
+    const data = await callGeminiGenerateContent(model, apiKey, payload, {
+    timeoutMs: 25000,
+    maxRetries: 0,
+    thinkingBudget: 512
+  });
     const textContent = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
     const parsed = JSON.parse(textContent);
 
@@ -808,7 +843,11 @@ Do NOT say "no swaps needed". Propose concrete player swaps that fulfill the use
     }
   };
 
-  const data = await callGeminiGenerateContent(model, apiKey, payload);
+  const data = await callGeminiGenerateContent(model, apiKey, payload, {
+    timeoutMs: 25000,
+    maxRetries: 0,
+    thinkingBudget: 512
+  });
   const textContent = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
   const parsed = JSON.parse(textContent);
 
@@ -968,7 +1007,11 @@ Be objective, statistically grounded, and realistic.`;
     }
   };
 
-  const data = await callGeminiGenerateContent(model, apiKey, payload);
+  const data = await callGeminiGenerateContent(model, apiKey, payload, {
+    timeoutMs: 25000,
+    maxRetries: 0,
+    thinkingBudget: 512
+  });
   const textContent = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
   const parsed = JSON.parse(textContent);
 
@@ -1102,7 +1145,11 @@ STRICT PRIORITY HIERARCHY:
     }
   };
 
-  const data = await callGeminiGenerateContent(model, apiKey, payload);
+  const data = await callGeminiGenerateContent(model, apiKey, payload, {
+    timeoutMs: 25000,
+    maxRetries: 0,
+    thinkingBudget: 512
+  });
   const textContent = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
   const parsed = JSON.parse(textContent);
 

@@ -1453,50 +1453,63 @@ async function handleBuildPureAiTeams() {
       return { result, teamA, teamB, formAKey, formBKey, audit, gkViolation, sectorImbalance };
     };
 
-    // Pass 1: Initial AI Proposal
+    // Pass 1: Single Fast AI Proposal (~3-6s)
+    if (btnText) btnText.textContent = "AI Drafting Squad...";
     const draft1Result = await queryAiPureTeamSplit(prompt, selected, baseContext, state.aiConfig);
     let bestCandidate = evaluateCandidate(draft1Result);
     let wasAutoRefined = false;
+    const polishSwaps = [];
 
-    // Audit Gate: 1 automatic self-correction pass if hard GK constraints fail or ATT/MID/DEF delta > 2.5 or fairness < 88
+    // Option A: 1ms Deterministic Local Polish (no slow 2nd LLM round-trip!)
+    // Preserves ~87.5% (14/16) of AI's exact picks while snapping ATT/MID/DEF parity & GK rules into place
     if (bestCandidate.gkViolation || bestCandidate.sectorImbalance) {
-      if (btnText) btnText.textContent = "Refining Balance...";
-      const a = bestCandidate.audit;
-      const issues = [];
-      if (bestCandidate.gkViolation) {
-        issues.push(`GK constraint violation: ensure GK_ONLY players are split 1 per team and both teams have a willing GK.`);
-      }
-      if (a.deltas.attack > 2.5) {
-        const stronger = a.statsA.attack > a.statsB.attack ? state.teamAName : state.teamBName;
-        issues.push(`Attack delta is ${a.deltas.attack.toFixed(1)} (${stronger} stronger: ${a.statsA.attack} vs ${a.statsB.attack}; target <= 2.5).`);
-      }
-      if (a.deltas.midfield > 2.5) {
-        const stronger = a.statsA.midfield > a.statsB.midfield ? state.teamAName : state.teamBName;
-        issues.push(`Midfield delta is ${a.deltas.midfield.toFixed(1)} (${stronger} stronger: ${a.statsA.midfield} vs ${a.statsB.midfield}; target <= 2.5).`);
-      }
-      if (a.deltas.defense > 2.5) {
-        const stronger = a.statsA.defense > a.statsB.defense ? state.teamAName : state.teamBName;
-        issues.push(`Defense & GK delta is ${a.deltas.defense.toFixed(1)} (${stronger} stronger: ${a.statsA.defense} vs ${a.statsB.defense}; target <= 2.5).`);
-      }
-      if (a.fairnessScore < 88) {
-        issues.push(`Overall Fairness Score is ${a.fairnessScore}/100 (target >= 88).`);
-      }
+      if (btnText) btnText.textContent = "Polishing Balance...";
+      let polishedTeamA = [...bestCandidate.teamA];
+      let polishedTeamB = [...bestCandidate.teamB];
+      let polishedAudit = bestCandidate.audit;
+      let bestSwapInfo = null;
 
-      const auditFeedback = [
-        `Draft 1 ${state.teamAName}: ${bestCandidate.teamA.map(p => p.name).join(", ")}`,
-        `Draft 1 ${state.teamBName}: ${bestCandidate.teamB.map(p => p.name).join(", ")}`,
-        `Measured Issues:\n- ${issues.join("\n- ")}`
-      ].join("\n");
+      for (let i = 0; i < bestCandidate.teamA.length; i++) {
+        for (let j = 0; j < bestCandidate.teamB.length; j++) {
+          const candA = [...bestCandidate.teamA];
+          const candB = [...bestCandidate.teamB];
+          const pA = candA[i];
+          const pB = candB[j];
+          candA[i] = pB;
+          candB[j] = pA;
 
-      try {
-        const draft2Result = await queryAiPureTeamSplit(prompt, selected, { ...baseContext, auditFeedback }, state.aiConfig);
-        const cand2 = evaluateCandidate(draft2Result);
-        if (cand2.audit.penalty < bestCandidate.audit.penalty) {
-          bestCandidate = cand2;
-          wasAutoRefined = true;
+          const candAudit = scoreTeamBalance(candA, candB, {
+            mode: state.balanceMode,
+            gkMode: state.gkMode,
+            matchdaySettingsMap: state.matchdaySettings,
+            sectorWeights: state.sectorWeights,
+            formationA: bestCandidate.formAKey,
+            formationB: bestCandidate.formBKey,
+            autoFormation: false
+          });
+
+          if (candAudit.penalty < polishedAudit.penalty) {
+            polishedAudit = candAudit;
+            polishedTeamA = candA;
+            polishedTeamB = candB;
+            bestSwapInfo = {
+              playerA: pA.name,
+              playerB: pB.name,
+              rationale: `1ms local parity polish: Fairness ${bestCandidate.audit.fairnessScore} → ${candAudit.fairnessScore} (Δ ATT ${candAudit.deltas.attack.toFixed(1)}, MID ${candAudit.deltas.midfield.toFixed(1)}, DEF ${candAudit.deltas.defense.toFixed(1)})`
+            };
+          }
         }
-      } catch (refineErr) {
-        console.warn("Pure AI self-correction pass skipped:", refineErr);
+      }
+
+      if (bestSwapInfo) {
+        bestCandidate = {
+          ...bestCandidate,
+          teamA: polishedTeamA,
+          teamB: polishedTeamB,
+          audit: polishedAudit
+        };
+        wasAutoRefined = true;
+        polishSwaps.push(bestSwapInfo);
       }
     }
 
@@ -1525,7 +1538,7 @@ async function handleBuildPureAiTeams() {
       fairnessScore: finalAudit.fairnessScore,
       deltas: finalAudit.deltas
     };
-    state.aiRefineSwaps = [];
+    state.aiRefineSwaps = polishSwaps;
 
     // Render Pitch, Comparison, Banner & Briefing
     renderPitch();
@@ -1538,13 +1551,21 @@ async function handleBuildPureAiTeams() {
     document.getElementById("match-results-section")?.scrollIntoView({ behavior: "smooth" });
     showToast(
       wasAutoRefined
-        ? `🤖 Pure AI auto-refined for ATT/MID/DEF parity (Fairness ${finalAudit.fairnessScore}/100)!`
+        ? `🤖 Pure AI + 1ms balance polish ready (Fairness ${finalAudit.fairnessScore}/100)!`
         : `🤖 Pure AI Squad Selection verified (Fairness ${finalAudit.fairnessScore}/100)!`,
       "success"
     );
   } catch (err) {
-    showToast(`Pure AI Error: ${err.message}`, "error");
+    const errMsg = err?.message || "LLM request failed or timed out.";
+    showToast(`Pure AI Error: ${errMsg}`, "error");
     console.error("Pure AI Error:", err);
+    // Persistent visible error in briefing card so Pure AI never exits silently
+    state.aiCoachBriefing = `⚠️ Pure AI could not complete: ${errMsg}. You can retry or click Build Balanced Teams for instant local balancing.`;
+    state.aiInsightsApplied = null;
+    state.aiAuditSummary = null;
+    state.aiRefineSwaps = [];
+    renderAiCoachBriefing();
+    document.getElementById("match-results-section")?.classList.remove("hidden");
   } finally {
     state.isAiLoading = false;
     if (btn) btn.disabled = false;

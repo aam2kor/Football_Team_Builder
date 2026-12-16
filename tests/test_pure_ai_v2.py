@@ -59,10 +59,11 @@ class TestPureAiSquadSelectionV2(unittest.TestCase):
             "deltas.midfield > 2.5",
             "deltas.defense > 2.5",
             "fairnessScore < 88",
-            "auditFeedback",
+            "1ms local parity polish",
             "wasAutoRefined",
             "ai-insights-applied-box",
             "Auto-refined for ATT/MID/DEF parity",
+            "Pure AI could not complete:",
         ):
             self.assertIn(token, self.app_js)
 
