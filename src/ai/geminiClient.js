@@ -1164,4 +1164,66 @@ STRICT PRIORITY HIERARCHY:
   };
 }
 
+/**
+ * Generates a funny, witty, and inspiring Pre-Match Build-Up grounded in exact matchup stats.
+ */
+export async function generateGeminiPreMatchBuildUp(hypeContext, aiConfig = {}) {
+  const apiKey = aiConfig.geminiApiKey || "";
+  const model = aiConfig.geminiModel || GEMINI_DEFAULT_MODEL;
+  const teamAName = hypeContext.teamAName || "Voyagers";
+  const teamBName = hypeContext.teamBName || "Boots & Beers";
+
+  const prompt = `You are a charismatic, hilarious Sky Sports / Champions League derby pundit and locker-room hype man for the Third Half United League.
+Write a FUNNY, witty, and INSPIRING pre-match build-up for today's exact matchup using ONLY the verified stats below (never invent fake numbers or records):
+
+${hypeContext.formattedContextText}
+
+Tone guidelines:
+- Playful locker-room banter (roast cursed pairings, hype up 1v1 grudges, tease low-fitness excuses or GK heroism, keep it light-hearted and fun for friends).
+- Genuinely inspiring & epic rally cries for both ${teamAName} and ${teamBName}.
+- Include a ready-to-paste WhatsApp group message ("whatsappPost") with emojis, short punchy lines, and real stats.`;
+
+  const payload = {
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: {
+      temperature: 0.75,
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: "OBJECT",
+        properties: {
+          headline: { type: "STRING", description: "Punchy, funny, epic tabloid-style derby headline." },
+          banterPoints: {
+            type: "ARRAY",
+            items: { type: "STRING" },
+            description: "3-4 hilarious, stat-backed storylines (grudges, cursed duos, golden duos, fitness/form banter)."
+          },
+          teamARally: { type: "STRING", description: `Short inspiring 2-sentence locker-room hype speech for ${teamAName}.` },
+          teamBRally: { type: "STRING", description: `Short inspiring 2-sentence locker-room hype speech for ${teamBName}.` },
+          predictionTeaser: { type: "STRING", description: "Fun 1-sentence match prediction & X-factor callout." },
+          whatsappPost: { type: "STRING", description: "Complete, formatted WhatsApp-ready pre-match hype message with emojis." }
+        },
+        required: ["headline", "banterPoints", "teamARally", "teamBRally", "predictionTeaser", "whatsappPost"]
+      }
+    }
+  };
+
+  const data = await callGeminiGenerateContent(model, apiKey, payload, {
+    timeoutMs: 25000,
+    maxRetries: 0,
+    thinkingBudget: 512
+  });
+  const textContent = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+  const parsed = JSON.parse(textContent);
+
+  return {
+    headline: parsed.headline || `${teamAName} vs ${teamBName}: Derby Night!`,
+    banterPoints: Array.isArray(parsed.banterPoints) ? parsed.banterPoints : [],
+    teamARally: parsed.teamARally || "",
+    teamBRally: parsed.teamBRally || "",
+    predictionTeaser: parsed.predictionTeaser || "",
+    whatsappPost: parsed.whatsappPost || "",
+    source: `Gemini (${getLastResolvedGeminiModel()})`
+  };
+}
+
 

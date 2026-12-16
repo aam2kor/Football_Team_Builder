@@ -2823,4 +2823,109 @@ export function buildActiveSquadAiDossier(selectedPlayers = [], matches = [], ma
   };
 }
 
+/**
+ * Builds a fact-grounded matchup dossier for the interactive Team A vs Team B
+ * to power the funny & inspiring Pre-Match Build-Up generator.
+ */
+export function buildPreMatchHypeContext(teamA = [], teamB = [], matches = [], matchdaySettings = {}, sectorWeights = null, options = {}) {
+  const teamAName = options.teamAName || "Voyagers";
+  const teamBName = options.teamBName || "Boots & Beers";
+  const gkMode = options.gkMode || "rotating";
+  const sw = sectorWeights || DEFAULT_SECTOR_WEIGHTS;
+
+  const namesA = new Set(teamA.map(p => (p.name || "").trim().toLowerCase()));
+  const namesB = new Set(teamB.map(p => (p.name || "").trim().toLowerCase()));
+
+  const statsA = calculateTeamStats(teamA, matchdaySettings, sw, true, gkMode);
+  const statsB = calculateTeamStats(teamB, matchdaySettings, sw, true, gkMode);
+  const h2h = computeHeadToHeadSummary(matches);
+  const trends = computeDerbyTrends(matches);
+  const chemKrypto = computeChemistryAndKryptoniteStats(matches, 2);
+  const allScorers = computeTopGoalScorers(matches, 50);
+  const scorerMap = {};
+  allScorers.forEach(s => {
+    scorerMap[(s.name || "").trim().toLowerCase()] = s.goals;
+  });
+
+  const activeGrudges = (chemKrypto.kryptoniteRivalries || []).filter(k => {
+    const d = k.dominant.toLowerCase();
+    const v = k.victim.toLowerCase();
+    return (namesA.has(d) && namesB.has(v)) || (namesB.has(d) && namesA.has(v));
+  }).slice(0, 4);
+
+  const filterDuos = (list, set) =>
+    (list || []).filter(d => set.has(d.p1.toLowerCase()) && set.has(d.p2.toLowerCase())).slice(0, 3);
+
+  const teamAGoldenDuos = filterDuos(chemKrypto.goldenDuos, namesA);
+  const teamBGoldenDuos = filterDuos(chemKrypto.goldenDuos, namesB);
+  const teamACursedDuos = filterDuos(chemKrypto.cursedDuos, namesA);
+  const teamBCursedDuos = filterDuos(chemKrypto.cursedDuos, namesB);
+
+  const topScorersA = teamA
+    .map(p => ({ name: p.name, goals: scorerMap[(p.name || "").trim().toLowerCase()] || 0 }))
+    .filter(x => x.goals > 0)
+    .sort((a, b) => b.goals - a.goals)
+    .slice(0, 3);
+  const topScorersB = teamB
+    .map(p => ({ name: p.name, goals: scorerMap[(p.name || "").trim().toLowerCase()] || 0 }))
+    .filter(x => x.goals > 0)
+    .sort((a, b) => b.goals - a.goals)
+    .slice(0, 3);
+
+  const extractQuirks = (team, tName) => {
+    const quirks = [];
+    team.forEach(p => {
+      const s = (matchdaySettings && matchdaySettings[p.id]) || {};
+      const gkRole = s.gkRole || (s.canRotateGk === false ? "outfield_only" : "willing");
+      if (gkRole === "gk_only") quirks.push(`${p.name} (${tName}) is locked as full-match GK`);
+      if (s.fitness !== undefined && s.fitness < 90) quirks.push(`${p.name} (${tName}) is playing at ${s.fitness}% fitness`);
+      if (s.form === "hot") quirks.push(`${p.name} (${tName}) arrives in 🔥 HOT form`);
+      if (s.form === "cold" || s.form === "terrible") quirks.push(`${p.name} (${tName}) arrives in ❄️ cold form`);
+    });
+    return quirks;
+  };
+  const matchdayQuirks = [...extractQuirks(teamA, teamAName), ...extractQuirks(teamB, teamBName)].slice(0, 6);
+
+  const giantKillers = computeGiantKillersAndClosers(matches);
+  const upsetSummary = giantKillers.leagueUpsetSummary || {};
+  const lastMatch = (h2h.matchHistory || [])[0] || null;
+
+  const lines = [
+    `MATCHUP: ${teamAName} vs ${teamBName}`,
+    `${teamAName} Lineup: ${teamA.map(p => `${p.name} (${p.matchdayPosition || p.position})`).join(", ")}`,
+    `${teamBName} Lineup: ${teamB.map(p => `${p.name} (${p.matchdayPosition || p.position})`).join(", ")}`,
+    `Sector Ratings: ${teamAName} [ATT:${statsA.attack}, MID:${statsA.midfield}, DEF:${statsA.defense}] vs ${teamBName} [ATT:${statsB.attack}, MID:${statsB.midfield}, DEF:${statsB.defense}]`,
+    `Season H2H (${h2h.totalMatches}M): Voyagers ${h2h.voyagersWins}W - ${h2h.draws}D - ${h2h.bootsWins}W Boots & Beers (avg ${trends.avgGoalsPerMatch} goals/match).`,
+    lastMatch ? `Last Derby (${lastMatch.date}): Voyagers ${lastMatch.voyagersScore}-${lastMatch.bootsScore} Boots${lastMatch.balanceSummary?.hasBalance ? ` (Balance: ${lastMatch.balanceSummary.summaryText})` : ""}.` : "",
+    upsetSummary.tiltedMatches > 0 ? `Balance Feedback Record: Favorites won ${upsetSummary.favoriteWins}/${upsetSummary.tiltedMatches} tilted games (${upsetSummary.favoriteWinRate}%).` : "",
+    topScorersA.length ? `${teamAName} Goal Threats: ${topScorersA.map(s => `${s.name} (${s.goals}G)`).join(", ")}` : "",
+    topScorersB.length ? `${teamBName} Goal Threats: ${topScorersB.map(s => `${s.name} (${s.goals}G)`).join(", ")}` : "",
+    activeGrudges.length ? `Active 1v1 Grudge Matches (opposing sides today): ${activeGrudges.map(k => `${k.dominant} owns ${k.victim} (${k.domWins}W-${k.draws}D-${k.vicWins}L)`).join("; ")}` : "",
+    teamAGoldenDuos.length ? `${teamAName} Golden Duos reunited: ${teamAGoldenDuos.map(d => `${d.p1} & ${d.p2} (${d.wins}W-${d.losses}L, ${d.winRate}%)`).join("; ")}` : "",
+    teamBGoldenDuos.length ? `${teamBName} Golden Duos reunited: ${teamBGoldenDuos.map(d => `${d.p1} & ${d.p2} (${d.wins}W-${d.losses}L, ${d.winRate}%)`).join("; ")}` : "",
+    teamACursedDuos.length ? `${teamAName} Cursed Pairings reunited (banter alert!): ${teamACursedDuos.map(d => `${d.p1} & ${d.p2} (${d.wins}W-${d.losses}L, GD ${d.goalDiff})`).join("; ")}` : "",
+    teamBCursedDuos.length ? `${teamBName} Cursed Pairings reunited (banter alert!): ${teamBCursedDuos.map(d => `${d.p1} & ${d.p2} (${d.wins}W-${d.losses}L, GD ${d.goalDiff})`).join("; ")}` : "",
+    matchdayQuirks.length ? `Matchday Quirks: ${matchdayQuirks.join("; ")}` : ""
+  ].filter(Boolean);
+
+  return {
+    teamAName,
+    teamBName,
+    statsA,
+    statsB,
+    h2h,
+    trends,
+    activeGrudges,
+    teamAGoldenDuos,
+    teamBGoldenDuos,
+    teamACursedDuos,
+    teamBCursedDuos,
+    topScorersA,
+    topScorersB,
+    matchdayQuirks,
+    lastMatch,
+    formattedContextText: lines.join("\n")
+  };
+}
+
 

@@ -1,4 +1,4 @@
-import { testGeminiConnection, queryGeminiCoach, queryGeminiPureTeamSplit, queryGeminiLeagueInsights, refineDraftWithGemini, generateGeminiScoutRecommendations, formatSectorWeightsExplanation, extractPositionalConstraints, GEMINI_DEFAULT_MODEL } from "./geminiClient.js";
+import { testGeminiConnection, queryGeminiCoach, queryGeminiPureTeamSplit, queryGeminiLeagueInsights, refineDraftWithGemini, generateGeminiScoutRecommendations, generateGeminiPreMatchBuildUp, formatSectorWeightsExplanation, extractPositionalConstraints, GEMINI_DEFAULT_MODEL } from "./geminiClient.js";
 import {
   formatLeagueSummaryForAi,
   computePlayerH2HRivalries,
@@ -1079,4 +1079,72 @@ CRITICAL: Return ONLY valid JSON:
     clearTimeout(timeoutId);
     throw err;
   }
+}
+
+/**
+ * Deterministic funny & inspiring Pre-Match Build-Up fallback (when LLM is offline/unavailable).
+ */
+export function buildLocalPreMatchBuildUp(ctx) {
+  const aName = ctx.teamAName || "Voyagers";
+  const bName = ctx.teamBName || "Boots & Beers";
+  const banterPoints = [];
+
+  if (ctx.activeGrudges?.length > 0) {
+    const g = ctx.activeGrudges[0];
+    banterPoints.push(`🔥 Grudge Watch: ${g.dominant} holds a ruthless ${g.domWins}W-${g.draws}D-${g.vicWins}L record against ${g.victim}. Time for ${g.victim} to rewrite the script or buy the post-match drinks!`);
+  }
+  const cursedA = ctx.teamACursedDuos?.[0];
+  const cursedB = ctx.teamBCursedDuos?.[0];
+  if (cursedA || cursedB) {
+    const c = cursedA || cursedB;
+    const tLabel = cursedA ? aName : bName;
+    banterPoints.push(`🚨 Curse Alert on ${tLabel}: ${c.p1} & ${c.p2} (${c.wins}W-${c.losses}L together, GD ${c.goalDiff}) are back on the same team — bold strategy, let's see if tonight breaks the jinx!`);
+  }
+  const goldA = ctx.teamAGoldenDuos?.[0];
+  const goldB = ctx.teamBGoldenDuos?.[0];
+  if (goldA || goldB) {
+    const g = goldA || goldB;
+    const tLabel = goldA ? aName : bName;
+    banterPoints.push(`⚡ Telepathy Warning: ${tLabel} reunited ${g.p1} & ${g.p2} (${g.wins}W-${g.losses}L, ${g.winRate}% win rate). Defenders, keep your heads on a swivel.`);
+  }
+  if (ctx.matchdayQuirks?.length > 0) {
+    banterPoints.push(`🎙️ Locker-Room Intel: ${ctx.matchdayQuirks.slice(0, 2).join(" • ")}.`);
+  }
+  if (banterPoints.length < 2) {
+    banterPoints.push(`📊 Derby History: ${ctx.h2h?.totalMatches || 0} matches played averaging ${ctx.trends?.avgGoalsPerMatch || 10} goals/game — expect zero clean sheets and maximum chaos.`);
+  }
+
+  const topA = ctx.topScorersA?.[0];
+  const topB = ctx.topScorersB?.[0];
+  const headline = `🏆 ${aName} vs ${bName}: Bridesmaids, Grudges & Glory on the Line!`;
+  const teamARally = `${aName}, you bring ${ctx.statsA?.attack} ATT and ${ctx.statsA?.defense} DEF to the turf${topA ? ` led by ${topA.name} (${topA.goals}G)` : ""}. Leave the excuses in the car and play like it's a cup final!`;
+  const teamBRally = `${bName}, with ${ctx.statsB?.attack} ATT and ${ctx.statsB?.midfield} MID${topB ? ` plus ${topB.name} (${topB.goals}G)` : ""}, the stage is yours. Keep the tempo high and make every touch count!`;
+  const predictionTeaser = `With ${aName} (${ctx.statsA?.attack} ATT) clashing against ${bName} (${ctx.statsB?.defense} DEF), expect a frantic high-scoring thriller decided in the final 5 minutes!`;
+
+  const whatsappPost = [
+    `*${headline}*`,
+    "",
+    ...banterPoints,
+    "",
+    `🔵 *${aName}:* ${teamARally}`,
+    `🔴 *${bName}:* ${teamBRally}`,
+    "",
+    `🔮 *Verdict:* ${predictionTeaser}`
+  ].join("\n");
+
+  return { headline, banterPoints, teamARally, teamBRally, predictionTeaser, whatsappPost, source: "Built-in Hype Engine" };
+}
+
+/**
+ * Unified Pre-Match Build-Up Generator (Gemini -> Ollama -> Local Fallback).
+ */
+export async function generatePreMatchBuildUp(hypeContext, aiConfig = DEFAULT_AI_CONFIG) {
+  try {
+    if (aiConfig.provider === "gemini" && aiConfig.geminiApiKey) {
+      return await generateGeminiPreMatchBuildUp(hypeContext, aiConfig);
+    }
+  } catch (err) {
+    console.warn("Gemini Pre-Match Build-Up failed, using local fallback:", err);
+  }
+  return buildLocalPreMatchBuildUp(hypeContext);
 }

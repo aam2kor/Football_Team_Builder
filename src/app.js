@@ -1,7 +1,7 @@
 import { PlayerDatabase, calculateOvr } from "./storage/db.js";
 import { buildBalancedTeams, scoreTeamBalance, calculateTeamStats, FORM_MODIFIERS, getEffectivePlayerStats, DEFAULT_SECTOR_WEIGHTS, cloneSectorWeights, getPlayerMetricScore } from "./engine/balancer.js";
 import { FORMATIONS, getFormationsForSize, assignPlayersToFormation } from "./engine/formations.js";
-import { loadAiConfig, saveAiConfig, testAiConnection, testOllamaConnection, testGeminiConnection, queryAiCoach, queryAiPureTeamSplit, queryLeagueInsights, refineDraftWithAi, getAiScoutRecommendations } from "./ai/ollamaClient.js";
+import { loadAiConfig, saveAiConfig, testAiConnection, testOllamaConnection, testGeminiConnection, queryAiCoach, queryAiPureTeamSplit, queryLeagueInsights, refineDraftWithAi, getAiScoutRecommendations, generatePreMatchBuildUp } from "./ai/ollamaClient.js";
 import { listGeminiModels, getLastResolvedGeminiModel } from "./ai/geminiClient.js";
 import {
   fetchLeagueMatches,
@@ -29,7 +29,8 @@ import {
   computeChemistryAndKryptoniteStats,
   computeMetaTacticalAnatomy,
   computePositionPlayerRankings,
-  buildActiveSquadAiDossier
+  buildActiveSquadAiDossier,
+  buildPreMatchHypeContext
 } from "./services/leagueService.js";
 
 // Initialize Database instance
@@ -136,6 +137,7 @@ const state = {
   aiCoachBriefing: null,
   aiInsightsApplied: null,
   aiAuditSummary: null,
+  preMatchBuildUp: null,
   aiConstraints: null,
   aiRefineSwaps: [],
   isAiLoading: false,
@@ -348,6 +350,17 @@ function setupGeneratorEvents() {
   // Share Actions
   document.getElementById("btn-swap-teams")?.addEventListener("click", swapEntireTeams);
   document.getElementById("btn-swap-teams-pitch")?.addEventListener("click", swapEntireTeams);
+  document.getElementById("btn-pre-match-buildup")?.addEventListener("click", handleGeneratePreMatchBuildUp);
+  document.getElementById("btn-copy-buildup-whatsapp")?.addEventListener("click", () => {
+    const txt = state.preMatchBuildUp?.whatsappPost;
+    if (!txt) return;
+    navigator.clipboard.writeText(txt)
+      .then(() => showToast("💬 Pre-Match Build-Up copied for WhatsApp!", "success"))
+      .catch(() => showToast("Could not copy to clipboard.", "warning"));
+  });
+  document.getElementById("btn-dismiss-buildup")?.addEventListener("click", () => {
+    document.getElementById("pre-match-buildup-card")?.classList.add("hidden");
+  });
   document.getElementById("btn-copy-whatsapp")?.addEventListener("click", copyWhatsAppLineup);
   document.getElementById("btn-export-image")?.addEventListener("click", exportPitchAsImage);
   document.getElementById("btn-coin-toss")?.addEventListener("click", triggerCoinToss);
@@ -1884,6 +1897,73 @@ function renderAiCoachBriefing() {
   } else {
     card.classList.add("hidden");
   }
+}
+
+async function handleGeneratePreMatchBuildUp() {
+  if (!state.activeTeamA?.length || !state.activeTeamB?.length) {
+    showToast("⚠️ Generate or build teams first before creating a Pre-Match Build-Up.", "warning");
+    return;
+  }
+
+  const btn = document.getElementById("btn-pre-match-buildup");
+  const iconEl = document.getElementById("buildup-btn-icon");
+  const textEl = document.getElementById("buildup-btn-text");
+  if (btn) btn.disabled = true;
+  if (iconEl) iconEl.textContent = "⏳";
+  if (textEl) textEl.textContent = "Writing Hype...";
+
+  try {
+    const hypeContext = buildPreMatchHypeContext(
+      state.activeTeamA,
+      state.activeTeamB,
+      state.leagueMatches,
+      state.matchdaySettings,
+      state.sectorWeights,
+      { teamAName: state.teamAName, teamBName: state.teamBName, gkMode: state.gkMode }
+    );
+    const result = await generatePreMatchBuildUp(hypeContext, state.aiConfig);
+    state.preMatchBuildUp = result;
+    renderPreMatchBuildUpCard();
+    document.getElementById("pre-match-buildup-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    showToast(`🎙️ Pre-Match Build-Up ready (${result.source})!`, "success");
+  } catch (err) {
+    console.error("Pre-Match Build-Up error:", err);
+    showToast(`Could not generate build-up: ${err.message}`, "error");
+  } finally {
+    if (btn) btn.disabled = false;
+    if (iconEl) iconEl.textContent = "🎙️";
+    if (textEl) textEl.textContent = "Pre-Match Build-Up";
+  }
+}
+
+function renderPreMatchBuildUpCard() {
+  const card = document.getElementById("pre-match-buildup-card");
+  const data = state.preMatchBuildUp;
+  if (!card || !data) return;
+
+  const headlineEl = document.getElementById("buildup-headline");
+  const sourceEl = document.getElementById("buildup-source-label");
+  const banterEl = document.getElementById("buildup-banter-list");
+  const titleAEl = document.getElementById("buildup-team-a-title");
+  const rallyAEl = document.getElementById("buildup-team-a-rally");
+  const titleBEl = document.getElementById("buildup-team-b-title");
+  const rallyBEl = document.getElementById("buildup-team-b-rally");
+  const teaserEl = document.getElementById("buildup-prediction-teaser");
+
+  if (headlineEl) headlineEl.textContent = data.headline;
+  if (sourceEl) sourceEl.textContent = `Powered by ${data.source || "AI Pundit"} • Based on live pitch lineups & past match stats`;
+  if (banterEl) {
+    banterEl.innerHTML = (data.banterPoints || [])
+      .map(pt => `<li class="flex items-start gap-2"><span class="text-fuchsia-400 mt-0.5">▸</span><span>${pt}</span></li>`)
+      .join("");
+  }
+  if (titleAEl) titleAEl.textContent = `🔵 ${state.teamAName} Locker-Room Rally`;
+  if (rallyAEl) rallyAEl.textContent = `"${data.teamARally}"`;
+  if (titleBEl) titleBEl.textContent = `🔴 ${state.teamBName} Locker-Room Rally`;
+  if (rallyBEl) rallyBEl.textContent = `"${data.teamBRally}"`;
+  if (teaserEl) teaserEl.textContent = `🔮 ${data.predictionTeaser}`;
+
+  card.classList.remove("hidden");
 }
 
 function openAiSettingsModal() {
