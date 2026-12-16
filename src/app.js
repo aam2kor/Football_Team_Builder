@@ -4253,6 +4253,9 @@ function renderRosterView() {
               <button class="p-1.5 hover:bg-sky-500/20 rounded-lg text-slate-400 hover:text-sky-300 transition-colors" title="Inspect Form Dossier" data-open-dossier="${p.id}">
                 📈
               </button>
+              <button class="p-1.5 hover:bg-indigo-500/20 rounded-lg text-slate-400 hover:text-indigo-300 transition-colors" title="Copy as New Player" data-copy-player="${p.id}">
+                📋
+              </button>
               <button class="p-1.5 hover:bg-slate-700/80 rounded-lg text-slate-400 hover:text-white transition-colors" title="Edit" data-edit-player="${p.id}">
                 ✏️
               </button>
@@ -4307,6 +4310,10 @@ function renderRosterView() {
       e.stopPropagation();
       openPlayerDossier(btn.dataset.openDossier);
     });
+  });
+
+  cardsContainer.querySelectorAll("[data-copy-player]").forEach(btn => {
+    btn.addEventListener("click", () => openPlayerModal(null, btn.dataset.copyPlayer));
   });
 
   cardsContainer.querySelectorAll("[data-edit-player]").forEach(btn => {
@@ -4583,24 +4590,35 @@ function setupPlayerModalEvents() {
   });
 }
 
-function openPlayerModal(playerId = null) {
+function openPlayerModal(playerId = null, copyFromId = null) {
   state.editingPlayerId = playerId;
   const modal = document.getElementById("player-modal");
   const modalTitle = document.getElementById("modal-title");
 
-  const player = playerId ? db.getById(playerId) : {
-    name: "",
-    position: "MID",
-    secondaryPosition: "FWD",
-    ovr: 78,
-    preferredFoot: "Right",
-    notes: "",
-    chemistryPartners: [],
-    attributes: { pac: 75, sho: 72, pas: 78, dri: 76, def: 65, phy: 72, gk: 15 }
-  };
+  const sourcePlayer = playerId ? db.getById(playerId) : (copyFromId ? db.getById(copyFromId) : null);
+  const player = sourcePlayer
+    ? {
+        ...sourcePlayer,
+        name: copyFromId ? `${sourcePlayer.name} (Copy)` : sourcePlayer.name,
+        chemistryPartners: [...(sourcePlayer.chemistryPartners || [])],
+        attributes: { ...(sourcePlayer.attributes || { pac: 70, sho: 70, pas: 70, dri: 70, def: 70, phy: 70, gk: 20 }) }
+      }
+    : {
+        name: "",
+        position: "MID",
+        secondaryPosition: "FWD",
+        ovr: 78,
+        preferredFoot: "Right",
+        notes: "",
+        chemistryPartners: [],
+        attributes: { pac: 75, sho: 72, pas: 78, dri: 76, def: 65, phy: 72, gk: 15 }
+      };
 
-  modalTitle.textContent = playerId ? "Edit Player Attributes & Chemistry" : "Add New Player";
-  document.getElementById("modal-player-name").value = player.name;
+  modalTitle.textContent = playerId
+    ? "Edit Player Attributes & Chemistry"
+    : (copyFromId ? `Copy "${sourcePlayer?.name || "Player"}" as New Player` : "Add New Player");
+  const nameInput = document.getElementById("modal-player-name");
+  nameInput.value = player.name;
   document.getElementById("modal-player-pos").value = player.position;
   document.getElementById("modal-player-sec-pos").value = player.secondaryPosition || player.position;
   document.getElementById("modal-player-foot").value = player.preferredFoot || "Right";
@@ -4633,6 +4651,10 @@ function openPlayerModal(playerId = null) {
 
   updateCardPreview();
   modal.classList.remove("hidden");
+  if (copyFromId && nameInput) {
+    nameInput.focus();
+    nameInput.select();
+  }
 }
 
 function setSliderVal(id, val) {
