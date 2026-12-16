@@ -1949,6 +1949,7 @@ function renderPreMatchBuildUpCard() {
   const titleBEl = document.getElementById("buildup-team-b-title");
   const rallyBEl = document.getElementById("buildup-team-b-rally");
   const teaserEl = document.getElementById("buildup-prediction-teaser");
+  const scoreEl = document.getElementById("buildup-predicted-scoreline");
 
   if (headlineEl) headlineEl.textContent = data.headline;
   if (sourceEl) sourceEl.textContent = `Powered by ${data.source || "AI Pundit"} • Based on live pitch lineups & past match stats`;
@@ -1962,6 +1963,7 @@ function renderPreMatchBuildUpCard() {
   if (titleBEl) titleBEl.textContent = `🔴 ${state.teamBName} Locker-Room Rally`;
   if (rallyBEl) rallyBEl.textContent = `"${data.teamBRally}"`;
   if (teaserEl) teaserEl.textContent = `🔮 ${data.predictionTeaser}`;
+  if (scoreEl) scoreEl.textContent = data.predictedScoreline ? `🎯 ${data.predictedScoreline}` : "";
 
   card.classList.remove("hidden");
 }

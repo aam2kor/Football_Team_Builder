@@ -2838,6 +2838,7 @@ export function buildPreMatchHypeContext(teamA = [], teamB = [], matches = [], m
 
   const statsA = calculateTeamStats(teamA, matchdaySettings, sw, true, gkMode);
   const statsB = calculateTeamStats(teamB, matchdaySettings, sw, true, gkMode);
+  const matchupAudit = auditTeamMatchup(teamA, teamB, matches, sw, matchdaySettings);
   const h2h = computeHeadToHeadSummary(matches);
   const trends = computeDerbyTrends(matches);
   const chemKrypto = computeChemistryAndKryptoniteStats(matches, 2);
@@ -2895,6 +2896,7 @@ export function buildPreMatchHypeContext(teamA = [], teamB = [], matches = [], m
     `${teamAName} Lineup: ${teamA.map(p => `${p.name} (${p.matchdayPosition || p.position})`).join(", ")}`,
     `${teamBName} Lineup: ${teamB.map(p => `${p.name} (${p.matchdayPosition || p.position})`).join(", ")}`,
     `Sector Ratings: ${teamAName} [ATT:${statsA.attack}, MID:${statsA.midfield}, DEF:${statsA.defense}] vs ${teamBName} [ATT:${statsB.attack}, MID:${statsB.midfield}, DEF:${statsB.defense}]`,
+    matchupAudit ? `Model Scoreline Projection: ${teamAName} ${matchupAudit.scoreA} - ${matchupAudit.scoreB} ${teamBName} (xG: ${matchupAudit.xGA} vs ${matchupAudit.xGB}, Parity: ${matchupAudit.parityIndex}%).` : "",
     `Season H2H (${h2h.totalMatches}M): Voyagers ${h2h.voyagersWins}W - ${h2h.draws}D - ${h2h.bootsWins}W Boots & Beers (avg ${trends.avgGoalsPerMatch} goals/match).`,
     lastMatch ? `Last Derby (${lastMatch.date}): Voyagers ${lastMatch.voyagersScore}-${lastMatch.bootsScore} Boots${lastMatch.balanceSummary?.hasBalance ? ` (Balance: ${lastMatch.balanceSummary.summaryText})` : ""}.` : "",
     upsetSummary.tiltedMatches > 0 ? `Balance Feedback Record: Favorites won ${upsetSummary.favoriteWins}/${upsetSummary.tiltedMatches} tilted games (${upsetSummary.favoriteWinRate}%).` : "",
@@ -2913,6 +2915,7 @@ export function buildPreMatchHypeContext(teamA = [], teamB = [], matches = [], m
     teamBName,
     statsA,
     statsB,
+    matchupAudit,
     h2h,
     trends,
     activeGrudges,

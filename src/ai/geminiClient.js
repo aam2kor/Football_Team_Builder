@@ -1199,10 +1199,11 @@ Tone guidelines:
           },
           teamARally: { type: "STRING", description: `Short inspiring 2-sentence locker-room hype speech for ${teamAName}.` },
           teamBRally: { type: "STRING", description: `Short inspiring 2-sentence locker-room hype speech for ${teamBName}.` },
-          predictionTeaser: { type: "STRING", description: "Fun 1-sentence match prediction & X-factor callout." },
-          whatsappPost: { type: "STRING", description: "Complete, formatted WhatsApp-ready pre-match hype message with emojis." }
+          predictedScoreline: { type: "STRING", description: `Concrete predicted final scoreline anchored in the Model Scoreline Projection & matchup stats (e.g. "${teamAName} 6 - 5 ${teamBName}").` },
+          predictionTeaser: { type: "STRING", description: "Fun 1-sentence match prediction rationale & X-factor callout." },
+          whatsappPost: { type: "STRING", description: "Complete, formatted WhatsApp-ready pre-match hype message with emojis and the predicted scoreline." }
         },
-        required: ["headline", "banterPoints", "teamARally", "teamBRally", "predictionTeaser", "whatsappPost"]
+        required: ["headline", "banterPoints", "teamARally", "teamBRally", "predictedScoreline", "predictionTeaser", "whatsappPost"]
       }
     }
   };
@@ -1215,11 +1216,16 @@ Tone guidelines:
   const textContent = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
   const parsed = JSON.parse(textContent);
 
+  const fallbackScore = hypeContext.matchupAudit
+    ? `${teamAName} ${hypeContext.matchupAudit.scoreA} - ${hypeContext.matchupAudit.scoreB} ${teamBName}`
+    : `${teamAName} 5 - 5 ${teamBName}`;
+
   return {
     headline: parsed.headline || `${teamAName} vs ${teamBName}: Derby Night!`,
     banterPoints: Array.isArray(parsed.banterPoints) ? parsed.banterPoints : [],
     teamARally: parsed.teamARally || "",
     teamBRally: parsed.teamBRally || "",
+    predictedScoreline: parsed.predictedScoreline || fallbackScore,
     predictionTeaser: parsed.predictionTeaser || "",
     whatsappPost: parsed.whatsappPost || "",
     source: `Gemini (${getLastResolvedGeminiModel()})`

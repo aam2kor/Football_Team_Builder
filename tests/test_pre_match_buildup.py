@@ -28,15 +28,19 @@ class TestPreMatchBuildUp(unittest.TestCase):
             'id="buildup-team-a-rally"',
             'id="buildup-team-b-rally"',
             'id="buildup-prediction-teaser"',
+            'id="buildup-predicted-scoreline"',
         ):
             self.assertIn(token, self.index_html)
 
     def test_context_builder_and_ai_generators_wired(self):
         self.assertIn("export function buildPreMatchHypeContext(", self.league_js)
+        self.assertIn("auditTeamMatchup(", self.league_js)
         self.assertIn("activeGrudges", self.league_js)
         self.assertIn("teamACursedDuos", self.league_js)
         self.assertIn("export async function generateGeminiPreMatchBuildUp(", self.gemini_js)
+        self.assertIn("predictedScoreline", self.gemini_js)
         self.assertIn("export function buildLocalPreMatchBuildUp(", self.ollama_js)
+        self.assertIn("predictedScoreline", self.ollama_js)
         self.assertIn("export async function generatePreMatchBuildUp(", self.ollama_js)
         self.assertIn("handleGeneratePreMatchBuildUp", self.app_js)
         self.assertIn("renderPreMatchBuildUpCard", self.app_js)

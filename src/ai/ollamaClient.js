@@ -1119,7 +1119,10 @@ export function buildLocalPreMatchBuildUp(ctx) {
   const headline = `🏆 ${aName} vs ${bName}: Bridesmaids, Grudges & Glory on the Line!`;
   const teamARally = `${aName}, you bring ${ctx.statsA?.attack} ATT and ${ctx.statsA?.defense} DEF to the turf${topA ? ` led by ${topA.name} (${topA.goals}G)` : ""}. Leave the excuses in the car and play like it's a cup final!`;
   const teamBRally = `${bName}, with ${ctx.statsB?.attack} ATT and ${ctx.statsB?.midfield} MID${topB ? ` plus ${topB.name} (${topB.goals}G)` : ""}, the stage is yours. Keep the tempo high and make every touch count!`;
-  const predictionTeaser = `With ${aName} (${ctx.statsA?.attack} ATT) clashing against ${bName} (${ctx.statsB?.defense} DEF), expect a frantic high-scoring thriller decided in the final 5 minutes!`;
+  const predictedScoreline = ctx.matchupAudit
+    ? `${aName} ${ctx.matchupAudit.scoreA} - ${ctx.matchupAudit.scoreB} ${bName}`
+    : `${aName} 5 - 5 ${bName}`;
+  const predictionTeaser = `With ${aName} (${ctx.statsA?.attack} ATT) clashing against ${bName} (${ctx.statsB?.defense} DEF)${ctx.matchupAudit ? ` — xG ${ctx.matchupAudit.xGA} vs ${ctx.matchupAudit.xGB}` : ""}, expect a frantic thriller decided in the final 5 minutes!`;
 
   const whatsappPost = [
     `*${headline}*`,
@@ -1129,10 +1132,11 @@ export function buildLocalPreMatchBuildUp(ctx) {
     `🔵 *${aName}:* ${teamARally}`,
     `🔴 *${bName}:* ${teamBRally}`,
     "",
+    `🎯 *Predicted Scoreline:* ${predictedScoreline}`,
     `🔮 *Verdict:* ${predictionTeaser}`
   ].join("\n");
 
-  return { headline, banterPoints, teamARally, teamBRally, predictionTeaser, whatsappPost, source: "Built-in Hype Engine" };
+  return { headline, banterPoints, teamARally, teamBRally, predictedScoreline, predictionTeaser, whatsappPost, source: "Built-in Hype Engine" };
 }
 
 /**
