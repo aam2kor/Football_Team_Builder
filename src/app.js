@@ -2371,6 +2371,7 @@ async function openAutoTunePreviewModal() {
             <div class="flex justify-between"><span>DEF:</span> ${formatWeightDiff(curr.defense.attributes.def, rec.defense.attributes.def)}</div>
             <div class="flex justify-between"><span>PHY:</span> ${formatWeightDiff(curr.defense.attributes.phy, rec.defense.attributes.phy)}</div>
             <div class="flex justify-between"><span>PAC:</span> ${formatWeightDiff(curr.defense.attributes.pac, rec.defense.attributes.pac)}</div>
+            <div class="flex justify-between"><span>PAS:</span> ${formatWeightDiff(curr.defense.attributes.pas, rec.defense.attributes.pas)}</div>
             <div class="flex justify-between"><span>GK Blend:</span> ${formatWeightDiff(curr.defense.gkBlend, rec.defense.gkBlend)}</div>
           </div>
           <div class="border-t border-slate-800 pt-1.5 space-y-1 text-[11px]">

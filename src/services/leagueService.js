@@ -2296,8 +2296,8 @@ export function validateBalancerModel(matches = [], allPlayers = [], currentSect
 
     if (teamAPlayers.length < 2 || teamBPlayers.length < 2) return;
 
-    const statsA = calculateTeamStats(teamAPlayers, {}, sw, false);
-    const statsB = calculateTeamStats(teamBPlayers, {}, sw, false);
+    const statsA = calculateTeamStats(teamAPlayers, {}, sw, false, "rotating");
+    const statsB = calculateTeamStats(teamBPlayers, {}, sw, false, "rotating");
 
     // Deltas: Positive favors Team B, Negative favors Team A
     const attDiff = Math.round((statsB.attack - statsA.attack) * 10) / 10;
@@ -2431,12 +2431,12 @@ export function validateBalancerModel(matches = [], allPlayers = [], currentSect
     .filter(Boolean);
 
   const evalWeightSlice = (slice, candidateSw) => {
-    if (!slice.length) return { alignmentRate: 0, meanError: 0, aligned: 0, total: 0 };
+    if (!slice.length) return { alignmentRate: 0, rawAlignmentRate: 0, meanError: 0, aligned: 0, total: 0 };
     let aligned = 0;
     let errSum = 0;
     slice.forEach(item => {
-      const sA = calculateTeamStats(item.pA, {}, candidateSw, false);
-      const sB = calculateTeamStats(item.pB, {}, candidateSw, false);
+      const sA = calculateTeamStats(item.pA, {}, candidateSw, false, "rotating");
+      const sB = calculateTeamStats(item.pB, {}, candidateSw, false, "rotating");
       const netPred = ((sB.attack - sA.attack) + (sB.midfield - sA.midfield) + (sB.defense - sA.defense)) / 3;
       errSum += Math.abs(netPred - item.actualScoreDiff);
       const actualW = item.actualScoreDiff > 0 ? "B" : item.actualScoreDiff < 0 ? "A" : "D";
@@ -2445,9 +2445,13 @@ export function validateBalancerModel(matches = [], allPlayers = [], currentSect
         aligned++;
       }
     });
+    const rawRate = (aligned / slice.length) * 100;
+    const rawMae = errSum / slice.length;
     return {
-      alignmentRate: Math.round((aligned / slice.length) * 100),
-      meanError: Math.round((errSum / slice.length) * 100) / 100,
+      alignmentRate: Math.round(rawRate),
+      rawAlignmentRate: rawRate,
+      meanError: Math.round(rawMae * 100) / 100,
+      rawMeanError: rawMae,
       aligned,
       total: slice.length
     };
@@ -2463,7 +2467,7 @@ export function validateBalancerModel(matches = [], allPlayers = [], currentSect
 
     const scoreObj = (wSet) => {
       const r = evalWeightSlice(trainSlice, wSet);
-      return r.alignmentRate - r.meanError * 8.0;
+      return r.rawAlignmentRate - r.rawMeanError * 12.0;
     };
 
     let bestSw = cloneSectorWeights(sw);
