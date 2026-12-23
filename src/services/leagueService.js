@@ -2430,18 +2430,27 @@ export function validateBalancerModel(matches = [], allPlayers = [], currentSect
     })
     .filter(Boolean);
 
-  const evalWeightSlice = (slice, candidateSw) => {
-    if (!slice.length) return { alignmentRate: 0, rawAlignmentRate: 0, meanError: 0, aligned: 0, total: 0 };
+  const evalWeightSlice = (slice, candidateSw, sectorKey = null) => {
+    if (!slice.length) return { alignmentRate: 0, rawAlignmentRate: 0, meanError: 0, rawMeanError: 0, aligned: 0, total: 0 };
     let aligned = 0;
     let errSum = 0;
     slice.forEach(item => {
       const sA = calculateTeamStats(item.pA, {}, candidateSw, false, "rotating");
       const sB = calculateTeamStats(item.pB, {}, candidateSw, false, "rotating");
-      const netPred = ((sB.attack - sA.attack) + (sB.midfield - sA.midfield) + (sB.defense - sA.defense)) / 3;
-      errSum += Math.abs(netPred - item.actualScoreDiff);
+      let pred;
+      if (sectorKey === "attack") pred = Math.round((sB.attack - sA.attack) * 10) / 10;
+      else if (sectorKey === "midfield") pred = Math.round((sB.midfield - sA.midfield) * 10) / 10;
+      else if (sectorKey === "defense") pred = Math.round((sB.defense - sA.defense) * 10) / 10;
+      else {
+        const aD = Math.round((sB.attack - sA.attack) * 10) / 10;
+        const mD = Math.round((sB.midfield - sA.midfield) * 10) / 10;
+        const dD = Math.round((sB.defense - sA.defense) * 10) / 10;
+        pred = Math.round(((aD + mD + dD) / 3) * 10) / 10;
+      }
+      errSum += Math.abs(pred - item.actualScoreDiff);
       const actualW = item.actualScoreDiff > 0 ? "B" : item.actualScoreDiff < 0 ? "A" : "D";
-      const predW = netPred >= 0.5 ? "B" : netPred <= -0.5 ? "A" : "D";
-      if (predW === actualW || (predW !== "D" && actualW !== "D" && Math.sign(netPred) === Math.sign(item.actualScoreDiff))) {
+      const predW = pred >= 0.5 ? "B" : pred <= -0.5 ? "A" : "D";
+      if (predW === actualW || (predW !== "D" && actualW !== "D" && Math.sign(pred) === Math.sign(item.actualScoreDiff))) {
         aligned++;
       }
     });
@@ -2465,13 +2474,10 @@ export function validateBalancerModel(matches = [], allPlayers = [], currentSect
     const trainSlice = chronResolved.slice(0, trainCount);
     const testSlice = chronResolved.slice(trainCount);
 
-    const scoreObj = (wSet) => {
-      const r = evalWeightSlice(trainSlice, wSet);
+    const scoreObj = (wSet, sectorKey = null) => {
+      const r = evalWeightSlice(trainSlice, wSet, sectorKey);
       return r.rawAlignmentRate - r.rawMeanError * 12.0;
     };
-
-    let bestSw = cloneSectorWeights(sw);
-    let bestObj = scoreObj(bestSw);
 
     const searchGrid = [
       {
@@ -2500,29 +2506,59 @@ export function validateBalancerModel(matches = [], allPlayers = [], currentSect
       }
     ];
 
-    for (let pass = 0; pass < 2; pass++) {
-      searchGrid.forEach(({ sector, keys, tuples }) => {
-        tuples.forEach(vals => {
-          const trial = cloneSectorWeights(bestSw);
-          keys.forEach((k, idx) => { trial[sector].attributes[k] = vals[idx]; });
-          const obj = scoreObj(trial);
-          if (obj > bestObj + 0.05) {
-            bestObj = obj;
-            bestSw = trial;
-          }
-        });
-      });
-
-      [0.15, 0.20, 0.25, 0.35].forEach(gkb => {
+    // Step 1: Optimize each sector independently on trainSlice to escape joint local plateaus
+    let bestSw = cloneSectorWeights(sw);
+    searchGrid.forEach(({ sector, keys, tuples }) => {
+      let bestSecObj = scoreObj(bestSw, sector);
+      let bestVals = null;
+      tuples.forEach(vals => {
         const trial = cloneSectorWeights(bestSw);
-        trial.defense.gkBlend = gkb;
-        const obj = scoreObj(trial);
+        keys.forEach((k, idx) => { trial[sector].attributes[k] = vals[idx]; });
+        const obj = scoreObj(trial, sector);
+        if (obj > bestSecObj + 0.05) {
+          bestSecObj = obj;
+          bestVals = vals;
+        }
+      });
+      if (bestVals) {
+        keys.forEach((k, idx) => { bestSw[sector].attributes[k] = bestVals[idx]; });
+      }
+    });
+
+    // Optimize gkBlend on Defense sector independently
+    let bestDefGkObj = scoreObj(bestSw, "defense");
+    [0.15, 0.20, 0.25, 0.35].forEach(gkb => {
+      const trial = cloneSectorWeights(bestSw);
+      trial.defense.gkBlend = gkb;
+      const obj = scoreObj(trial, "defense");
+      if (obj > bestDefGkObj + 0.05) {
+        bestDefGkObj = obj;
+        bestSw.defense.gkBlend = gkb;
+      }
+    });
+
+    // Step 2: 1 joint coordinate refinement pass on combined netPred
+    let bestObj = scoreObj(bestSw, null);
+    searchGrid.forEach(({ sector, keys, tuples }) => {
+      tuples.forEach(vals => {
+        const trial = cloneSectorWeights(bestSw);
+        keys.forEach((k, idx) => { trial[sector].attributes[k] = vals[idx]; });
+        const obj = scoreObj(trial, null);
         if (obj > bestObj + 0.05) {
           bestObj = obj;
           bestSw = trial;
         }
       });
-    }
+    });
+    [0.15, 0.20, 0.25, 0.35].forEach(gkb => {
+      const trial = cloneSectorWeights(bestSw);
+      trial.defense.gkBlend = gkb;
+      const obj = scoreObj(trial, null);
+      if (obj > bestObj + 0.05) {
+        bestObj = obj;
+        bestSw = trial;
+      }
+    });
 
     // Ensure physical penalty is active if PHY weights were learned > 0
     const usesPhy = (bestSw.attack.attributes.phy || 0) > 0 || (bestSw.midfield.attributes.phy || 0) > 0 || (bestSw.defense.attributes.phy || 0) > 0;
