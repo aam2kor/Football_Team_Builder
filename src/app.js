@@ -2307,6 +2307,19 @@ async function openAutoTunePreviewModal() {
         <p class="text-xs text-slate-300 leading-relaxed bg-slate-900/90 p-2.5 rounded-lg border border-slate-800">
           💡 <span class="font-bold text-indigo-300">Calibration Rationale:</span> ${result.insights.join(" ")}
         </p>
+
+        ${result.optimizationSummary ? `
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1">
+            <div class="p-2.5 rounded-lg bg-slate-950/80 border border-emerald-500/30 flex items-center justify-between">
+              <span class="text-[10px] font-bold uppercase text-slate-400">All ${result.matchCount} Matches</span>
+              <span class="font-mono font-bold text-emerald-300">${result.optimizationSummary.beforeAll.alignmentRate}% → ${result.optimizationSummary.afterAll.alignmentRate}% <span class="text-slate-400">(MAE ${result.optimizationSummary.beforeAll.meanError} → ${result.optimizationSummary.afterAll.meanError})</span></span>
+            </div>
+            <div class="p-2.5 rounded-lg bg-slate-950/80 border border-amber-500/30 flex items-center justify-between">
+              <span class="text-[10px] font-bold uppercase text-slate-400">Unseen Out-of-Sample (${result.optimizationSummary.testCount}M)</span>
+              <span class="font-mono font-bold text-amber-300">${result.optimizationSummary.beforeOos.alignmentRate}% → ${result.optimizationSummary.afterOos.alignmentRate}% <span class="text-slate-400">(MAE ${result.optimizationSummary.beforeOos.meanError} → ${result.optimizationSummary.afterOos.meanError})</span></span>
+            </div>
+          </div>
+        ` : ""}
       </div>
 
       <!-- 2. Detailed 4-Column Side-by-Side Comparison -->
@@ -2322,7 +2335,7 @@ async function openAutoTunePreviewModal() {
             <div class="flex justify-between"><span>SHO:</span> ${formatWeightDiff(curr.attack.attributes.sho, rec.attack.attributes.sho)}</div>
             <div class="flex justify-between"><span>DRI:</span> ${formatWeightDiff(curr.attack.attributes.dri, rec.attack.attributes.dri)}</div>
             <div class="flex justify-between"><span>PAC:</span> ${formatWeightDiff(curr.attack.attributes.pac, rec.attack.attributes.pac)}</div>
-            <div class="flex justify-between"><span>PAS:</span> ${formatWeightDiff(curr.attack.attributes.pas, rec.attack.attributes.pas)}</div>
+            <div class="flex justify-between"><span>PHY:</span> ${formatWeightDiff(curr.attack.attributes.phy, rec.attack.attributes.phy)}</div>
           </div>
           <div class="border-t border-slate-800 pt-1.5 space-y-1 text-[11px]">
             <span class="text-[10px] text-slate-500 font-bold uppercase block">Penalty Multiplier</span>
@@ -2340,7 +2353,7 @@ async function openAutoTunePreviewModal() {
             <div class="flex justify-between"><span>PAS:</span> ${formatWeightDiff(curr.midfield.attributes.pas, rec.midfield.attributes.pas)}</div>
             <div class="flex justify-between"><span>DRI:</span> ${formatWeightDiff(curr.midfield.attributes.dri, rec.midfield.attributes.dri)}</div>
             <div class="flex justify-between"><span>PAC:</span> ${formatWeightDiff(curr.midfield.attributes.pac, rec.midfield.attributes.pac)}</div>
-            <div class="flex justify-between"><span>DEF:</span> ${formatWeightDiff(curr.midfield.attributes.def, rec.midfield.attributes.def)}</div>
+            <div class="flex justify-between"><span>PHY:</span> ${formatWeightDiff(curr.midfield.attributes.phy, rec.midfield.attributes.phy)}</div>
           </div>
           <div class="border-t border-slate-800 pt-1.5 space-y-1 text-[11px]">
             <span class="text-[10px] text-slate-500 font-bold uppercase block">Penalty Multiplier</span>

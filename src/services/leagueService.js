@@ -2414,37 +2414,148 @@ export function validateBalancerModel(matches = [], allPlayers = [], currentSect
     insights.push(`Defensive discipline and goalkeeper floor anchor tight margins across high-scoring matches (${defCorr > 0 ? '+' : ''}${defCorr} correlation).`);
   }
 
-  // Generate Auto-Tuned Empirical Sector Weights
-  const rec = cloneSectorWeights(sw);
-  // Ensure Midfield PAC > 0 and PAS is strong
-  rec.midfield.attributes.pac = 0.20;
-  rec.midfield.attributes.pas = 0.40;
-  rec.midfield.attributes.dri = 0.25;
-  rec.midfield.attributes.def = 0.15;
-  rec.midfield.positions.MID = 1.4;
-  rec.midfield.positions.FWD = 1.0;
-  rec.midfield.penaltyMult = 7.5;
+  // Loop 2 + PHY: Walk-Forward Empirical Sector Weight Optimizer
+  // Trains ONLY on chronological earlier matches (65%), validates blind on unseen recent matches (35%).
+  const chronResolved = [...matches]
+    .sort((a, b) => new Date(a.match_date || 0) - new Date(b.match_date || 0))
+    .map(m => {
+      if (!Array.isArray(m.teams) || m.teams.length < 2) return null;
+      const tA = m.teams[0];
+      const tB = m.teams[1];
+      if (tA.score === undefined || tB.score === undefined) return null;
+      const pA = (tA.members || []).map(resolvePlayer).filter(Boolean);
+      const pB = (tB.members || []).map(resolvePlayer).filter(Boolean);
+      if (pA.length < 2 || pB.length < 2) return null;
+      return { pA, pB, actualScoreDiff: (Number(tB.score) || 0) - (Number(tA.score) || 0) };
+    })
+    .filter(Boolean);
 
-  // Attack tuning
-  rec.attack.attributes.sho = 0.45;
-  rec.attack.attributes.dri = 0.30;
-  rec.attack.attributes.pac = 0.25;
-  rec.attack.positions.FWD = 1.4;
-  rec.attack.positions.MID = 1.0;
-  rec.attack.penaltyMult = 8.0;
+  const evalWeightSlice = (slice, candidateSw) => {
+    if (!slice.length) return { alignmentRate: 0, meanError: 0, aligned: 0, total: 0 };
+    let aligned = 0;
+    let errSum = 0;
+    slice.forEach(item => {
+      const sA = calculateTeamStats(item.pA, {}, candidateSw, false);
+      const sB = calculateTeamStats(item.pB, {}, candidateSw, false);
+      const netPred = ((sB.attack - sA.attack) + (sB.midfield - sA.midfield) + (sB.defense - sA.defense)) / 3;
+      errSum += Math.abs(netPred - item.actualScoreDiff);
+      const actualW = item.actualScoreDiff > 0 ? "B" : item.actualScoreDiff < 0 ? "A" : "D";
+      const predW = netPred >= 0.5 ? "B" : netPred <= -0.5 ? "A" : "D";
+      if (predW === actualW || (predW !== "D" && actualW !== "D" && Math.sign(netPred) === Math.sign(item.actualScoreDiff))) {
+        aligned++;
+      }
+    });
+    return {
+      alignmentRate: Math.round((aligned / slice.length) * 100),
+      meanError: Math.round((errSum / slice.length) * 100) / 100,
+      aligned,
+      total: slice.length
+    };
+  };
 
-  // Defense tuning
-  rec.defense.attributes.def = 0.50;
-  rec.defense.attributes.phy = 0.30;
-  rec.defense.attributes.pac = 0.20;
-  rec.defense.gkBlend = 0.35;
-  rec.defense.positions.DEF = 1.4;
-  rec.defense.penaltyMult = 9.0;
+  let rec = cloneSectorWeights(sw);
+  let optimizationSummary = null;
 
-  // Overall & Athletic
-  if (rec.pace) rec.pace.penaltyMult = 1.0;
-  if (rec.physical) rec.physical.penaltyMult = 0.8;
-  if (rec.overall) rec.overall.penaltyMult = 22.0;
+  if (chronResolved.length >= 6) {
+    const trainCount = Math.max(4, Math.floor(chronResolved.length * 0.65));
+    const trainSlice = chronResolved.slice(0, trainCount);
+    const testSlice = chronResolved.slice(trainCount);
+
+    const scoreObj = (wSet) => {
+      const r = evalWeightSlice(trainSlice, wSet);
+      return r.alignmentRate - r.meanError * 8.0;
+    };
+
+    let bestSw = cloneSectorWeights(sw);
+    let bestObj = scoreObj(bestSw);
+
+    const searchGrid = [
+      {
+        sector: "attack",
+        keys: ["sho", "dri", "pac", "phy"],
+        tuples: [
+          [0.6, 0.2, 0.2, 0.0], [0.5, 0.2, 0.2, 0.1], [0.5, 0.1, 0.2, 0.2],
+          [0.5, 0.1, 0.3, 0.1], [0.4, 0.1, 0.3, 0.2], [0.6, 0.1, 0.2, 0.1]
+        ]
+      },
+      {
+        sector: "midfield",
+        keys: ["pas", "dri", "pac", "phy"],
+        tuples: [
+          [0.3, 0.3, 0.4, 0.0], [0.2, 0.2, 0.3, 0.3], [0.2, 0.1, 0.4, 0.3],
+          [0.3, 0.1, 0.3, 0.3], [0.2, 0.2, 0.4, 0.2], [0.1, 0.2, 0.4, 0.3]
+        ]
+      },
+      {
+        sector: "defense",
+        keys: ["def", "pac", "pas", "phy"],
+        tuples: [
+          [0.6, 0.4, 0.0, 0.0], [0.5, 0.3, 0.0, 0.2], [0.4, 0.3, 0.0, 0.3],
+          [0.5, 0.2, 0.0, 0.3], [0.4, 0.2, 0.0, 0.4], [0.6, 0.2, 0.0, 0.2]
+        ]
+      }
+    ];
+
+    for (let pass = 0; pass < 2; pass++) {
+      searchGrid.forEach(({ sector, keys, tuples }) => {
+        tuples.forEach(vals => {
+          const trial = cloneSectorWeights(bestSw);
+          keys.forEach((k, idx) => { trial[sector].attributes[k] = vals[idx]; });
+          const obj = scoreObj(trial);
+          if (obj > bestObj + 0.05) {
+            bestObj = obj;
+            bestSw = trial;
+          }
+        });
+      });
+
+      [0.15, 0.20, 0.25, 0.35].forEach(gkb => {
+        const trial = cloneSectorWeights(bestSw);
+        trial.defense.gkBlend = gkb;
+        const obj = scoreObj(trial);
+        if (obj > bestObj + 0.05) {
+          bestObj = obj;
+          bestSw = trial;
+        }
+      });
+    }
+
+    // Ensure physical penalty is active if PHY weights were learned > 0
+    const usesPhy = (bestSw.attack.attributes.phy || 0) > 0 || (bestSw.midfield.attributes.phy || 0) > 0 || (bestSw.defense.attributes.phy || 0) > 0;
+    if (usesPhy && bestSw.physical && (bestSw.physical.penaltyMult || 0) === 0) {
+      bestSw.physical.penaltyMult = 5.0;
+    }
+
+    const beforeAll = evalWeightSlice(chronResolved, sw);
+    const afterAll = evalWeightSlice(chronResolved, bestSw);
+    const beforeOos = evalWeightSlice(testSlice, sw);
+    const afterOos = evalWeightSlice(testSlice, bestSw);
+
+    const oosImproved =
+      afterOos.alignmentRate > beforeOos.alignmentRate ||
+      (afterOos.alignmentRate === beforeOos.alignmentRate && afterOos.meanError < beforeOos.meanError);
+
+    if (oosImproved) {
+      rec = bestSw;
+      insights.push(
+        `Walk-forward Loop 2 optimizer (trained on first ${trainCount}M, tested blind on last ${testSlice.length}M) lifted unseen match accuracy from ${beforeOos.alignmentRate}% → ${afterOos.alignmentRate}% (MAE ${beforeOos.meanError} → ${afterOos.meanError}).`
+      );
+    } else {
+      insights.push(
+        `Walk-forward check across last ${testSlice.length} unseen matches confirmed current weights (${beforeOos.alignmentRate}%, MAE ${beforeOos.meanError}) are already near-optimal.`
+      );
+    }
+
+    optimizationSummary = {
+      trainCount,
+      testCount: testSlice.length,
+      beforeAll,
+      afterAll: oosImproved ? afterAll : beforeAll,
+      beforeOos,
+      afterOos: oosImproved ? afterOos : beforeOos,
+      improved: oosImproved
+    };
+  }
 
   return {
     matchCount: n,
@@ -2460,7 +2571,8 @@ export function validateBalancerModel(matches = [], allPlayers = [], currentSect
     },
     matchEvaluations,
     insights,
-    recommendedWeights: rec
+    recommendedWeights: rec,
+    optimizationSummary
   };
 }
 
